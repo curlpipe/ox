@@ -1,200 +1,292 @@
-use crate::event::{Error, Event, Result};
-use crate::map::form_map;
-use crate::utils::{get_range, soft_tab_at};
+use crate::event::{Error, Result};
+use crate::map::form_width_maps;
+use crate::utils::{get_range, soft_tab_at, split_line_ending};
 use crate::{Document, Loc};
-use std::ops::RangeBounds;
+use std::ops::{Range, RangeBounds};
 
 impl Document {
-    /// Inserts a string into this document.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn insert(&mut self, loc: &Loc, st: &str) -> Result<()> {
-        self.out_of_range(loc.x, loc.y)?;
-        // Move cursor to location
-        self.move_to(loc);
-        // Update rope
-        let idx = self.loc_to_file_pos(loc);
-        self.file.insert(idx, st);
-        // Update cache
-        self.refresh_cached_line(loc.y);
-        // Update unicode map
-        let dbl_start = self.dbl_map.shift_insertion(loc, st, self.tab_width);
-        let tab_start = self.tab_map.shift_insertion(loc, st, self.tab_width);
-        // Register new double widths and tabs
-        let (mut dbls, mut tabs) = form_map(st, self.tab_width);
-        // Shift up to match insertion position in the document
-        let tab_shift = self.tab_width.saturating_sub(1) * tab_start;
-        for e in &mut dbls {
-            *e = (e.0 + loc.x + dbl_start + tab_shift, e.1 + loc.x);
-        }
-        for e in &mut tabs {
-            *e = (e.0 + loc.x + tab_shift + dbl_start, e.1 + loc.x);
-        }
-        self.dbl_map.splice(loc, dbl_start, dbls);
-        self.tab_map.splice(loc, tab_start, tabs);
-        // Go to end x position
-        self.move_to_x(loc.x + st.chars().count());
-        self.old_cursor = self.loc().x;
-        Ok(())
-    }
-
-    /// Deletes a character at a location whilst checking for tab spaces
+    /// Insert text as supplied, including its original line endings.
     ///
     /// # Errors
-    /// This code will error if the location is invalid
-    pub fn delete_with_tab(&mut self, loc: &Loc, st: &str) -> Result<()> {
-        // Check for tab spaces
-        let line = self
-            .lines
-            .get(loc.y)
-            .map(String::as_str)
-            .unwrap_or_default();
-        let soft_tab = loc
-            .x
-            .saturating_add(1)
-            .checked_sub(self.tab_width)
-            .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
-        if soft_tab && !self.in_redo {
-            // Register other delete actions to delete the whole tab
-            let mut loc_copy = *loc;
-            self.delete(loc.x..=loc.x + st.chars().count(), loc.y)?;
-            for _ in 1..self.tab_width {
-                loc_copy.x = loc_copy.x.saturating_sub(1);
-                self.exe(Event::Delete(loc_copy, " ".to_string()))?;
+    /// Returns an error for a read-only document or an invalid location.
+    pub fn insert(&mut self, loc: &Loc, text: &str) -> Result<()> {
+        self.ensure_writable()?;
+        if loc.x == 0 && loc.y == self.len_lines() {
+            let start = self.file.len_chars();
+            let mut insertion = String::new();
+            if self.info.eol && !text.is_empty() {
+                insertion.push_str(self.preferred_line_ending(loc.y));
             }
-            Ok(())
-        } else {
-            // Normal character delete
-            self.delete(loc.x..=loc.x + st.chars().count(), loc.y)
+            insertion.push_str(text);
+            self.edit_text(start..start, &insertion, start + insertion.chars().count());
+            return Ok(());
         }
-    }
-
-    /// Deletes a range from this document.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn delete<R>(&mut self, x: R, y: usize) -> Result<()>
-    where
-        R: RangeBounds<usize>,
-    {
-        let line_start = self.file.try_line_to_char(y)?;
-        let line_end = line_start + self.lines.get(y).ok_or(Error::OutOfRange)?.chars().count();
-        // Extract range information
-        let (mut start, mut end) = get_range(&x, line_start, line_end);
-        self.valid_range(start, end, y)?;
-        self.move_to(&Loc::at(start, y));
-        start += line_start;
-        end += line_start;
-        let removed = self.file.slice(start..end).to_string();
-        // Update unicode and tab map
-        self.dbl_map.shift_deletion(
-            &Loc::at(line_start, y),
-            (start, end),
-            &removed,
-            self.tab_width,
-        );
-        self.tab_map.shift_deletion(
-            &Loc::at(line_start, y),
-            (start, end),
-            &removed,
-            self.tab_width,
-        );
-        // Update rope
-        self.file.remove(start..end);
-        // Update cache
-        self.refresh_cached_line(y);
-        self.old_cursor = self.loc().x;
+        let start = self.edit_position(*loc)?;
+        self.edit_text(start..start, text, start + text.chars().count());
         Ok(())
     }
 
-    /// Copy the edited rope line into its existing cache allocation.
+    /// Delete text, treating a single backspaced space at an indent boundary as a soft tab.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or an invalid range.
+    pub fn delete_with_tab(&mut self, loc: &Loc, text: &str) -> Result<()> {
+        let end = loc
+            .x
+            .checked_add(text.chars().count())
+            .ok_or(Error::OutOfRange)?;
+        let start = if text == " " && !self.in_redo {
+            self.read_line(loc.y)
+                .and_then(|line| {
+                    end.checked_sub(self.tab_width)
+                        .filter(|&start| soft_tab_at(&line, start, self.tab_width))
+                })
+                .unwrap_or(loc.x)
+        } else {
+            loc.x
+        };
+        self.delete_exact(loc.y, start..end)
+    }
+
+    /// Delete a range using Kaolinite's existing range-bound convention.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or an invalid range.
+    pub fn delete<R: RangeBounds<usize>>(&mut self, range: R, y: usize) -> Result<()> {
+        let length = self.read_line(y).ok_or(Error::OutOfRange)?.chars().count();
+        let (start, end) = get_range(&range, 0, length);
+        self.delete_exact(y, start..end)
+    }
+
+    /// Delete exactly the given half-open range of characters on a line.
+    pub(super) fn delete_exact(&mut self, y: usize, range: Range<usize>) -> Result<()> {
+        let start = self.edit_position(Loc::at(range.start, y))?;
+        let end = self.edit_position(Loc::at(range.end, y))?;
+        if start > end {
+            return Err(Error::OutOfRange);
+        }
+        self.edit_text(start..end, "", start);
+        Ok(())
+    }
+
+    /// Insert a line using the neighbouring line ending. Appending to an
+    /// unterminated last line preserves the absence of a final newline.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or an invalid line index.
+    pub fn insert_line(&mut self, y: usize, contents: String) -> Result<()> {
+        self.ensure_writable()?;
+        if y > self.len_lines() {
+            return Err(Error::OutOfRange);
+        }
+
+        let ending = self.preferred_line_ending(y);
+        let mut start = self.file.line_to_char(y);
+        let mut text = String::with_capacity(contents.len() + ending.len());
+        let append_to_unterminated = y == self.len_lines() && self.info.eol;
+        if append_to_unterminated {
+            start = self.file.len_chars();
+            text.push_str(ending);
+        }
+        let cursor = start + text.chars().count();
+        text.push_str(&contents);
+        if !append_to_unterminated {
+            text.push_str(ending);
+        }
+        self.edit_text(start..start, &text, cursor);
+        Ok(())
+    }
+
+    /// Remove a line and its separator, including an unterminated final line.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or an invalid line index.
+    pub fn delete_line(&mut self, y: usize) -> Result<()> {
+        self.ensure_writable()?;
+        self.out_of_range(0, y)?;
+        let mut start = self.file.line_to_char(y);
+        let end = self.file.line_to_char(y + 1);
+        if self.info.eol && y > 0 && y + 1 == self.len_lines() {
+            let ending = self.line_ending(y - 1).unwrap_or_default();
+            start -= ending.chars().count();
+        }
+        self.edit_text(start..end, "", start);
+        Ok(())
+    }
+
+    /// Insert a local line ending at the split point.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or an invalid location.
+    pub fn split_down(&mut self, loc: &Loc) -> Result<()> {
+        let start = self.edit_position(*loc)?;
+        let ending = self.preferred_line_ending(loc.y);
+        self.edit_text(start..start, ending, start + ending.chars().count());
+        Ok(())
+    }
+
+    /// Join two lines by removing their separator.
+    ///
+    /// # Errors
+    /// Returns an error for a read-only document or when either line is absent.
+    pub fn splice_up(&mut self, y: usize) -> Result<()> {
+        self.ensure_writable()?;
+        let next = y.checked_add(1).ok_or(Error::OutOfRange)?;
+        if next >= self.file.len_lines() {
+            return Err(Error::OutOfRange);
+        }
+        let end = self.file.line_to_char(next);
+        let ending = self.line_ending(y).ok_or(Error::OutOfRange)?;
+        let start = end - ending.chars().count();
+        self.edit_text(start..end, "", start);
+        Ok(())
+    }
+
+    /// Validate an editable location and convert it to an absolute rope offset.
+    pub(super) fn edit_position(&self, loc: Loc) -> Result<usize> {
+        self.ensure_writable()?;
+        self.out_of_range(loc.x, loc.y)?;
+        Ok(self.loc_to_file_pos(&loc))
+    }
+
+    /// Reject direct edits as well as event-driven edits on read-only documents.
+    pub(super) fn ensure_writable(&self) -> Result<()> {
+        if self.info.read_only {
+            Err(Error::ReadOnlyFile)
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Return the exact separator stored on this line.
+    pub(super) fn line_ending(&self, y: usize) -> Option<&'static str> {
+        let line = self.file.get_line(y)?;
+        let mut chars = line.chars_at(line.len_chars());
+        Some(match chars.prev()? {
+            '\n' if chars.prev() == Some('\r') => "\r\n",
+            '\n' => "\n",
+            '\r' => "\r",
+            '\u{b}' => "\u{b}",
+            '\u{c}' => "\u{c}",
+            '\u{85}' => "\u{85}",
+            '\u{2028}' => "\u{2028}",
+            '\u{2029}' => "\u{2029}",
+            _ => return None,
+        })
+    }
+
+    /// Choose the current separator, or the previous one for an unterminated line.
+    fn preferred_line_ending(&self, y: usize) -> &'static str {
+        self.line_ending(y)
+            .or_else(|| {
+                y.checked_sub(1)
+                    .and_then(|previous| self.line_ending(previous))
+            })
+            .unwrap_or("\n")
+    }
+
+    /// Update the final-line flag from the current rope, including after undo.
+    pub(crate) fn update_eol(&mut self) {
+        self.info.eol = self.file.line(self.file.len_lines() - 1).len_chars() != 0;
+    }
+
+    /// Apply a validated rope edit and update the affected display cache.
+    pub(super) fn edit_text(&mut self, range: Range<usize>, text: &str, cursor: usize) {
+        if range.is_empty() && text.is_empty() {
+            self.move_to_file_char(cursor);
+            return;
+        }
+        if self.event_mgmt.history.is_empty() {
+            self.commit();
+        }
+        let first = self.file.char_to_line(range.start);
+        let old_end = self.file.char_to_line(range.end);
+        let old_count = self.file.len_lines();
+        let prepared = self.info.loaded_to;
+        let previous_cr = range.start > 0 && self.file.char(range.start - 1) == '\r';
+        let joins_crlf = previous_cr && self.file.line_to_char(first) == range.start;
+        let start = range.start;
+        if !range.is_empty() {
+            self.file.remove(range);
+        }
+        if !text.is_empty() {
+            self.file.insert(start, text);
+        }
+        let new_count = self.file.len_lines();
+        if old_count != new_count || old_end + 1 == old_count {
+            self.update_eol();
+        }
+
+        if first == old_end && old_count == new_count && !joins_crlf {
+            if first < prepared {
+                self.refresh_cached_line(first);
+            }
+        } else if first < prepared || joins_crlf {
+            let dirty = first.saturating_sub(usize::from(joins_crlf));
+            let old_suffix = old_end.saturating_add(1);
+            let shifted = |index: usize| {
+                index
+                    .saturating_sub(old_count.saturating_sub(new_count))
+                    .saturating_add(new_count.saturating_sub(old_count))
+            };
+            // Unchanged cached suffix lines only need new row numbers.
+            if old_suffix < prepared && !joins_crlf {
+                let new_suffix = shifted(old_suffix);
+                let tail = self.lines.split_off(old_suffix);
+                self.lines.truncate(dirty);
+                for map in [&mut self.dbl_map, &mut self.tab_map, &mut self.zero_map] {
+                    let mut moved = Vec::new();
+                    map.map.retain(|&line, entries| {
+                        if line >= old_suffix {
+                            moved.push((shifted(line), std::mem::take(entries)));
+                        }
+                        line < dirty
+                    });
+                    map.map.extend(moved);
+                }
+                self.info.loaded_to = self.lines.len();
+                self.load_to(new_suffix);
+                self.lines.extend(tail);
+                self.info.loaded_to = self.lines.len();
+            } else {
+                self.lines.truncate(dirty);
+                self.dbl_map.map.retain(|&line, _| line < dirty);
+                self.tab_map.map.retain(|&line, _| line < dirty);
+                self.zero_map.map.retain(|&line, _| line < dirty);
+                self.info.loaded_to = self.lines.len();
+                self.load_to(shifted(prepared));
+            }
+        }
+
+        self.move_to_file_char(cursor);
+    }
+
+    /// Map an absolute rope offset back to a prepared cursor position.
+    fn move_to_file_char(&mut self, index: usize) {
+        let index = index.min(self.file.len_chars());
+        let y = self.file.char_to_line(index);
+        self.load_to(y + 1);
+        let x = (index - self.file.line_to_char(y)).min(self.lines[y].chars().count());
+        self.move_to(&Loc::at(x, y));
+        self.old_cursor = self.loc().x;
+    }
+
+    /// Refresh line text and all width exceptions after a same-line edit.
     fn refresh_cached_line(&mut self, y: usize) {
         let line = self.file.line(y);
         let cached = &mut self.lines[y];
         cached.clear();
         cached.reserve(line.len_bytes());
         cached.extend(line.chunks());
-        cached.truncate(cached.trim_end_matches(['\n', '\r']).len());
-    }
-
-    /// Inserts a line into the document.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn insert_line(&mut self, loc: usize, contents: String) -> Result<()> {
-        if !(self.lines.is_empty() || self.len_lines() == 0 && loc == 0) {
-            self.out_of_range(0, loc.saturating_sub(1))?;
+        cached.truncate(split_line_ending(cached).0.len());
+        let (wide, tabs, zero) = form_width_maps(cached, self.tab_width);
+        for (map, entries) in [
+            (&mut self.dbl_map, wide),
+            (&mut self.tab_map, tabs),
+            (&mut self.zero_map, zero),
+        ] {
+            map.delete(y);
+            map.insert(y, entries);
         }
-        // Update unicode and tab map
-        self.dbl_map.shift_down(loc);
-        self.tab_map.shift_down(loc);
-        // Calculate the unicode map and tab map of this line
-        let (dbl_map, tab_map) = form_map(&contents, self.tab_width);
-        self.dbl_map.insert(loc, dbl_map);
-        self.tab_map.insert(loc, tab_map);
-        // Update cache
-        self.lines.insert(loc, contents.to_string());
-        // Update rope
-        let char_idx = self.file.line_to_char(loc);
-        self.file.insert(char_idx, &(contents + "\n"));
-        self.info.loaded_to += 1;
-        // Goto line
-        self.move_to_y(loc);
-        self.old_cursor = self.loc().x;
-        Ok(())
-    }
-
-    /// Deletes a line from the document.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn delete_line(&mut self, loc: usize) -> Result<()> {
-        self.out_of_range(0, loc)?;
-        // Update tab & unicode map
-        self.dbl_map.delete(loc);
-        self.tab_map.delete(loc);
-        // Shift down other line numbers in the hashmap
-        self.dbl_map.shift_up(loc);
-        self.tab_map.shift_up(loc);
-        // Update cache
-        self.lines.remove(loc);
-        // Update rope
-        let idx_start = self.file.line_to_char(loc);
-        let idx_end = self.file.line_to_char(loc + 1);
-        self.file.remove(idx_start..idx_end);
-        self.info.loaded_to = self.info.loaded_to.saturating_sub(1);
-        // Goto line
-        self.move_to_y(loc);
-        self.old_cursor = self.loc().x;
-        Ok(())
-    }
-
-    /// Split a line in half, putting the right hand side below on a new line.
-    /// For when the return key is pressed.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn split_down(&mut self, loc: &Loc) -> Result<()> {
-        self.out_of_range(loc.x, loc.y)?;
-        // Gather context
-        let line = self.line(loc.y).ok_or(Error::OutOfRange)?;
-        let rhs: String = line.chars().skip(loc.x).collect();
-        self.delete(loc.x.., loc.y)?;
-        self.insert_line(loc.y + 1, rhs)?;
-        self.move_to(&Loc::at(0, loc.y + 1));
-        self.old_cursor = self.loc().x;
-        Ok(())
-    }
-
-    /// Remove the line below the specified location and append that to it.
-    /// For when backspace is pressed on the start of a line.
-    /// # Errors
-    /// Returns an error if location is out of range.
-    pub fn splice_up(&mut self, y: usize) -> Result<()> {
-        self.out_of_range(0, y + 1)?;
-        // Gather context
-        let length = self.line(y).ok_or(Error::OutOfRange)?.chars().count();
-        let below = self.line(y + 1).ok_or(Error::OutOfRange)?;
-        self.delete_line(y + 1)?;
-        self.insert(&Loc::at(length, y), &below)?;
-        self.move_to(&Loc::at(length, y));
-        self.old_cursor = self.loc().x;
-        Ok(())
     }
 }

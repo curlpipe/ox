@@ -98,6 +98,8 @@ pub struct EventMgmt {
     pub ptr: Option<usize>,
     /// Store where the file on the disk is currently at
     pub on_disk: Option<usize>,
+    /// Saved contents remain available when editing replaces a redo branch.
+    pub saved_content: Option<Rope>,
     /// Store the last event to occur (so that we can see if there is a change)
     pub last_event: Option<Event>,
     /// Flag to force the file not to be with disk (i.e. file only exists in memory)
@@ -116,9 +118,11 @@ impl Document {
     pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
         self.file = snapshot.content;
         self.cursor = snapshot.cursor;
-        self.char_ptr = self.character_idx(&snapshot.cursor.loc);
+        self.update_eol();
         self.reload_lines();
         self.bring_cursor_in_viewport();
+        self.char_ptr = self.character_idx(&snapshot.cursor.loc);
+        self.old_cursor = self.cursor.loc.x;
     }
 }
 
@@ -134,6 +138,9 @@ impl EventMgmt {
     pub fn clear_redo(&mut self) {
         if let Some(ptr) = self.ptr {
             self.history.drain(ptr + 1..);
+            if self.on_disk.is_some_and(|index| index > ptr) {
+                self.on_disk = None;
+            }
         }
     }
 
@@ -153,6 +160,7 @@ impl EventMgmt {
         self.force_not_with_disk = false;
         self.commit(snapshot.clone());
         self.on_disk = self.ptr;
+        self.saved_content = Some(snapshot.content.clone());
     }
 
     /// A way to query whether we're currently up to date with the disk
@@ -160,6 +168,8 @@ impl EventMgmt {
     pub fn with_disk(&self, snapshot: &Snapshot) -> bool {
         if self.force_not_with_disk {
             false
+        } else if let Some(saved) = &self.saved_content {
+            saved.is_instance(&snapshot.content) || saved == &snapshot.content
         } else if let Some(disk) = self.on_disk {
             self.matches_snapshot(disk, snapshot)
         } else if self.history.is_empty() {

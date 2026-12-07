@@ -1,18 +1,18 @@
 use crate::document::Cursor;
 use crate::event::{Error, EventMgmt, Result};
-use crate::map::{form_map, CharMap};
-use crate::utils::canonical_path_name;
+use crate::map::{form_width_maps, CharMap};
+use crate::utils::{canonical_path_name, split_line_ending};
 use crate::{Document, Loc, Size};
 use ropey::{Rope, RopeBuilder};
 use std::fs::File;
-use std::io::{self, BufRead, BufWriter, Read};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 
 /// A document info struct to store information about the file it represents
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DocumentInfo {
     /// Whether or not the document can be edited
     pub read_only: bool,
-    /// Flag for an EOL
+    /// Whether the final rope line contains text without a line ending.
     pub eol: bool,
     /// Length of the prepared prefix in the line and character-width caches.
     pub loaded_to: usize,
@@ -28,6 +28,7 @@ impl Document {
             lines: vec![String::new()],
             dbl_map: CharMap::default(),
             tab_map: CharMap::default(),
+            zero_map: CharMap::default(),
             file_name: None,
             cursor: Cursor::default(),
             offset: Loc::default(),
@@ -67,6 +68,7 @@ impl Document {
             lines: vec![],
             dbl_map: CharMap::default(),
             tab_map: CharMap::default(),
+            zero_map: CharMap::default(),
             file_name: Some(canonical_path_name(&full_path)),
             cursor: Cursor::default(),
             offset: Loc::default(),
@@ -88,8 +90,7 @@ impl Document {
         if self.info.read_only {
             Err(Error::ReadOnlyFile)
         } else if let Some(file_name) = &self.file_name {
-            self.file
-                .write_to(BufWriter::new(File::create(file_name)?))?;
+            self.save_as(file_name)?;
             self.event_mgmt.disk_write(&self.take_snapshot());
             Ok(())
         } else {
@@ -105,8 +106,9 @@ impl Document {
         if self.info.read_only {
             Err(Error::ReadOnlyFile)
         } else {
-            self.file
-                .write_to(BufWriter::new(File::create(file_name)?))?;
+            let mut writer = BufWriter::new(File::create(file_name)?);
+            self.file.write_to(&mut writer)?;
+            writer.flush()?;
             Ok(())
         }
     }
@@ -126,10 +128,11 @@ impl Document {
             let mut line = line
                 .as_str()
                 .map_or_else(|| String::from(line), str::to_owned);
-            line.truncate(line.trim_end_matches(['\n', '\r']).len());
-            let (double_width, tabs) = form_map(&line, self.tab_width);
+            line.truncate(split_line_ending(&line).0.len());
+            let (double_width, tabs, zero_width) = form_width_maps(&line, self.tab_width);
             self.dbl_map.insert(index, double_width);
             self.tab_map.insert(index, tabs);
+            self.zero_map.insert(index, zero_width);
             self.lines.push(line);
         }
         self.info.loaded_to = to;

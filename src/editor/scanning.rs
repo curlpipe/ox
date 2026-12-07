@@ -274,23 +274,9 @@ impl Editor {
 
     /// Replace all instances in a document
     fn do_replace_all(&mut self, target: &str, into: &str) {
-        if self.try_doc().is_some() {
-            // Commit events to event manager (for undo / redo)
-            self.try_doc_mut().unwrap().commit();
-            // Replace everything top to bottom
-            self.try_doc_mut().unwrap().move_to(&Loc::at(0, 0));
-            while let Some(mtch) = self.try_doc_mut().unwrap().next_match(target, 1) {
-                drop(
-                    self.try_doc_mut()
-                        .unwrap()
-                        .replace(mtch.loc, &mtch.text, into),
-                );
-                self.update_highlighter();
-                if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                    file.highlighter
-                        .edit(mtch.loc.y, &file.doc.lines[mtch.loc.y]);
-                }
-            }
+        if let Some(doc) = self.try_doc_mut() {
+            doc.replace_all(target, into);
+            self.reload_highlight();
         }
     }
 }

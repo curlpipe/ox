@@ -1,7 +1,12 @@
 use crate::event::{Result, Status};
-use crate::searching::Match;
 use crate::searching::Searcher;
 use crate::{Document, Loc};
+use regex::Regex;
+use std::sync::LazyLock;
+
+static WORDS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\s{2,}|[\p{Alphabetic}\p{Mark}\p{Number}_]+|\.").expect("valid word regex")
+});
 
 /// State of a word
 pub enum WordState {
@@ -15,15 +20,7 @@ impl Document {
     /// Find the word boundaries
     #[must_use]
     pub fn word_boundaries(&self, line: &str) -> Vec<(usize, usize)> {
-        let re = r"(\s{2,}|[A-Za-z0-9_]+|\.)";
-        let mut searcher = Searcher::new(re);
-        let starts: Vec<Match> = searcher.lfinds_raw(line);
-        let mut ends: Vec<Match> = starts.clone();
-        ends.iter_mut()
-            .for_each(|m| m.loc.x += m.text.chars().count());
-        let starts: Vec<usize> = starts.iter().map(|m| m.loc.x).collect();
-        let ends: Vec<usize> = ends.iter().map(|m| m.loc.x).collect();
-        starts.into_iter().zip(ends).collect()
+        WORDS.find_iter(line).map(|m| (m.start(), m.end())).collect()
     }
 
     /// Find the current state of the cursor in relation to words
@@ -234,7 +231,16 @@ impl Document {
     /// # Errors
     /// Errors if out of range
     pub fn delete_word(&mut self) -> Result<()> {
+        self.ensure_writable()?;
         let Loc { x, y } = self.char_loc();
+        if !self.is_selection_empty() {
+            self.commit();
+            self.remove_selection();
+            return Ok(());
+        }
+        if x == 0 {
+            return Ok(());
+        }
         let line = self.line(y).unwrap_or_default();
         let words = self.word_boundaries(&line);
         let state = self.cursor_word_state(&line, &words, x);
@@ -270,7 +276,10 @@ impl Document {
                 }
             }
         };
-        self.delete(delete_upto..=x, y)
+        if delete_upto != x {
+            self.commit();
+        }
+        self.delete_exact(y, delete_upto..x)
     }
 
     /// Select a word at a location

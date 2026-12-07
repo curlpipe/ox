@@ -196,10 +196,21 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("remove_word", |_, editor, ()| {
             if let Some(doc) = editor.try_doc_mut() {
-                let _ = doc.delete_word();
+                if doc.info.read_only {
+                    return Ok(());
+                }
+                let had_selection = !doc.is_selection_empty();
+                if let Err(error) = doc.delete_word() {
+                    editor.feedback = Feedback::Error(error.to_string());
+                    return Ok(());
+                }
                 let y = doc.loc().y;
-                editor.update_highlighter();
-                editor.hl_edit(y);
+                if had_selection {
+                    editor.reload_highlight();
+                } else {
+                    editor.update_highlighter();
+                    editor.hl_edit(y);
+                }
             }
             Ok(())
         });
@@ -484,7 +495,7 @@ impl LuaUserData for Editor {
                         contents.push('\n');
                     }
                     let text = std::borrow::Cow::from(line);
-                    contents.push_str(text.trim_end_matches(['\n', '\r']));
+                    contents.push_str(kaolinite::utils::split_line_ending(&text).0);
                 }
                 Ok(Some(contents))
             } else {

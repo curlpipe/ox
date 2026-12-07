@@ -1,5 +1,5 @@
 use crate::event::Status;
-use crate::utils::{soft_tab_at, width};
+use crate::utils::soft_tab_at;
 use crate::{Document, Loc};
 use std::ops::Range;
 
@@ -71,8 +71,11 @@ impl Document {
     /// Select with the cursor left
     pub fn select_left(&mut self) -> Status {
         // Return if already at start of line
-        if self.loc().x == 0 {
+        if self.char_ptr == 0 {
             return Status::StartOfLine;
+        }
+        while self.char_ptr > 1 && self.width_of(self.loc().y, self.char_ptr - 1) == 0 {
+            self.char_ptr -= 1;
         }
         // Determine the width of the character to traverse
         let line = self
@@ -119,8 +122,8 @@ impl Document {
             .get(self.loc().y)
             .map(String::as_str)
             .unwrap_or_default();
-        let width = width(line, self.tab_width);
-        if width == self.loc().x {
+        let length = line.chars().count();
+        if self.char_ptr >= length {
             return Status::EndOfLine;
         }
         // Determine the width of the character to traverse
@@ -137,6 +140,9 @@ impl Document {
         self.cursor.loc.x += width;
         // Update the character pointer
         self.char_ptr += 1;
+        while self.char_ptr < length && self.width_of(self.loc().y, self.char_ptr) == 0 {
+            self.char_ptr += 1;
+        }
         self.bring_cursor_in_viewport();
         self.old_cursor = self.loc().x;
         Status::None
@@ -179,6 +185,7 @@ impl Document {
     pub fn move_bottom(&mut self) {
         let last = self.len_lines();
         self.move_to(&Loc::at(0, last));
+        self.old_cursor = 0;
     }
 
     /// Select to the top of the document
@@ -283,11 +290,8 @@ impl Document {
     /// Function to select to a specific y position
     pub fn select_to_y(&mut self, y: usize) {
         // Bounds checking
-        if self.loc().y != y && y <= self.len_lines() {
-            self.cursor.loc.y = y;
-        } else if y > self.len_lines() {
-            self.cursor.loc.y = self.len_lines();
-        }
+        self.cursor.loc.y = y.min(self.len_lines());
+        self.load_to(self.cursor.loc.y + 1);
         // Snap to end of line
         self.fix_dangling_cursor();
         // Ensure cursor isn't in the middle of a longer character
@@ -417,14 +421,12 @@ impl Document {
 
     /// Delete the currently selected text
     pub fn remove_selection(&mut self) {
-        self.file.remove(self.selection_range());
-        self.reload_lines();
-        let mut goto = self.selection_loc_bound().0;
-        goto.x = self.display_idx(&goto);
-        self.cursor.loc = goto;
-        self.char_ptr = self.character_idx(&self.cursor.loc);
-        self.cancel_selection();
-        self.bring_cursor_in_viewport();
+        if self.info.read_only || self.is_selection_empty() {
+            return;
+        }
+        let range = self.selection_range();
+        let start = range.start;
+        self.edit_text(range, "", start);
     }
 
     /// Cancels the current selection

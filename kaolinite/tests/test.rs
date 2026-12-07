@@ -485,7 +485,7 @@ fn document_undo_redo() {
     doc.load_to(100);
     assert!(doc.event_mgmt.with_disk(&doc.take_snapshot()));
     doc.exe(Event::InsertLine(0, st!("hello你bye好hello")));
-    assert!(doc.event_mgmt.with_disk(&doc.take_snapshot()));
+    assert!(!doc.event_mgmt.with_disk(&doc.take_snapshot()));
 }
 
 #[test]

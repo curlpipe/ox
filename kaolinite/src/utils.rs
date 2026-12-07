@@ -82,7 +82,7 @@ where
 {
     let start = match range.start_bound() {
         Bound::Unbounded => 0,
-        Bound::Excluded(_) => unreachable!(),
+        Bound::Excluded(x) => x.saturating_add(1),
         Bound::Included(x) => *x,
     };
     let end = match range.end_bound() {
@@ -91,6 +91,19 @@ where
         Bound::Included(x) => *x,
     };
     (start, end)
+}
+
+/// Split off one Ropey line ending, leaving the original text untouched.
+pub fn split_line_ending(line: &str) -> (&str, &str) {
+    if let Some(text) = line.strip_suffix("\r\n") {
+        return (text, "\r\n");
+    }
+    if let Some((index, '\n' | '\r' | '\u{b}' | '\u{c}' | '\u{85}' | '\u{2028}' | '\u{2029}')) =
+        line.char_indices().next_back()
+    {
+        return line.split_at(index);
+    }
+    (line, "")
 }
 
 /// Utility function to determine the width of a string, with variable tab width
@@ -111,30 +124,42 @@ pub fn width_char(ch: &char, tab_width: usize) -> usize {
 
 /// Check one leading-space tab group at its starting character index.
 pub(crate) fn soft_tab_at(line: &str, start: usize, tab_width: usize) -> bool {
-    if tab_width == 0 || start % tab_width != 0 {
+    if tab_width == 0 {
         return false;
     }
-    // A prefix of ASCII spaces has the same byte and character offsets.
-    line.as_bytes()
-        .get(..start.saturating_add(tab_width))
-        .is_some_and(|prefix| prefix.iter().all(|&byte| byte == b' '))
-        && start < width(line, tab_width)
+    // Leading ASCII indentation has matching byte and character offsets.
+    let Some(prefix) = line.as_bytes().get(..start.saturating_add(tab_width)) else {
+        return false;
+    };
+    let (before, group) = prefix.split_at(start);
+    if !group.iter().all(|&byte| byte == b' ')
+        || !before.iter().all(|&byte| matches!(byte, b' ' | b'\t'))
+    {
+        return false;
+    }
+    let run_start = before.iter().rposition(|&byte| byte == b'\t').map_or(0, |index| index + 1);
+    (start - run_start) % tab_width == 0
 }
 
 /// Utility function to take a line and determine where spaces should be treated as tabs (forwards)
 #[must_use]
 pub fn tab_boundaries_forward(line: &str, tab_width: usize) -> Vec<usize> {
-    let mut at = 0;
+    if tab_width == 0 {
+        return Vec::new();
+    }
     let mut boundaries = vec![];
-    while at < width(line, tab_width) {
-        let tab_test = line.chars().skip(at).take(tab_width).collect::<String>();
-        if tab_test == " ".repeat(tab_width) {
-            // Should be treated as a tab
-            boundaries.push(at);
-            at += tab_width;
-        } else {
-            // Non-spaces here, don't treat as a tab
-            break;
+    let mut spaces = 0;
+    for (index, byte) in line.bytes().enumerate() {
+        match byte {
+            b' ' => {
+                spaces += 1;
+                if spaces == tab_width {
+                    boundaries.push(index + 1 - tab_width);
+                    spaces = 0;
+                }
+            }
+            b'\t' => spaces = 0,
+            _ => break,
         }
     }
     boundaries
@@ -143,18 +168,9 @@ pub fn tab_boundaries_forward(line: &str, tab_width: usize) -> Vec<usize> {
 /// Utility function to take a line and determine where spaces should be treated as tabs (backwards)
 #[must_use]
 pub fn tab_boundaries_backward(line: &str, tab_width: usize) -> Vec<usize> {
-    let mut at = 0;
-    let mut boundaries = vec![];
-    while at < width(line, tab_width) {
-        let tab_test = line.chars().skip(at).take(tab_width).collect::<String>();
-        if tab_test == " ".repeat(tab_width) {
-            // Should be treated as a tab
-            boundaries.push(at + tab_width);
-            at += tab_width;
-        } else {
-            // Non-spaces here, don't treat as a tab
-            break;
-        }
+    let mut boundaries = tab_boundaries_forward(line, tab_width);
+    for boundary in &mut boundaries {
+        *boundary += tab_width;
     }
     boundaries
 }

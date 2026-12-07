@@ -6,7 +6,7 @@ use crate::ui::{size, Feedback, Terminal};
 use crossterm::event::{
     Event as CEvent, KeyCode as KCode, KeyModifiers as KMod, MouseEvent, MouseEventKind,
 };
-use kaolinite::event::Error as KError;
+use kaolinite::event::{Error as KError, Event};
 use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
 use kaolinite::{Document, Loc};
 use mlua::{Error as LuaError, Lua};
@@ -62,8 +62,6 @@ pub struct Editor {
     pub config_path: String,
     /// Flag to determine whether or not the editor is under control by a plug-in
     pub plugin_active: bool,
-    /// Flag to determine whether or not the editor is pasting
-    pub pasting: bool,
     /// Stores the last click the user made (in order to detect double-click)
     pub last_click: Option<(Instant, MouseEvent)>,
     /// Stores whether or not we're in a double click
@@ -98,7 +96,6 @@ impl Editor {
             push_down: 1,
             config_path: "~/.oxrc".to_string(),
             plugin_active: false,
-            pasting: false,
             last_click: None,
             alt_click_state: None,
             macro_man: MacroMan::default(),
@@ -535,26 +532,20 @@ impl Editor {
 
     /// Handle paste
     pub fn handle_paste(&mut self, text: &str) -> Result<()> {
-        // Take the text and ensure there are no nasty surprises when it comes to newlines
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if self.try_doc().is_some() {
-            // If we're playing back a macro, use the last text the user copied
-            // (to prevent hard-coded pasting)
-            let text = if self.macro_man.playing {
-                self.terminal.last_copy.to_string()
-            } else {
-                text.to_string()
-            };
-            // Save state before paste
-            self.try_doc_mut().unwrap().commit();
-            // Apply paste
-            self.pasting = true;
-            for ch in text.chars() {
-                self.character(ch)?;
+        let text = if self.macro_man.playing {
+            self.terminal.last_copy.clone()
+        } else {
+            text.to_owned()
+        };
+        if let Some(doc) = self.try_doc_mut() {
+            if doc.info.read_only || text.is_empty() {
+                return Ok(());
             }
-            self.pasting = false;
-            // Save state after paste
-            self.try_doc_mut().unwrap().commit();
+            doc.commit();
+            doc.remove_selection();
+            doc.exe(Event::Insert(doc.char_loc(), text))?;
+            doc.commit();
+            self.reload_highlight();
         }
         Ok(())
     }

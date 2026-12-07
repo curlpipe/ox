@@ -2,7 +2,7 @@
 use crate::event::{Error, Event, EventMgmt, Result};
 use crate::map::CharMap;
 use crate::searching::{Match, Searcher};
-use crate::utils::{modeline, width, Loc, Size};
+use crate::utils::{modeline, split_line_ending, width, Loc, Size};
 use ropey::Rope;
 use std::{borrow::Cow, path::Path};
 
@@ -34,6 +34,8 @@ pub struct Document {
     pub dbl_map: CharMap,
     /// Stores the locations of tab characters
     pub tab_map: CharMap,
+    /// Stores zero-width character positions, such as combining accents.
+    pub zero_map: CharMap,
     /// Contains the size of this document for purposes of offset
     pub size: Size,
     /// Contains the cursor data structure
@@ -75,7 +77,18 @@ impl Document {
 
     /// Sets the tab display width measured in spaces, default being 4
     pub fn set_tab_width(&mut self, tab_width: usize) {
+        let tab_width = tab_width.max(1);
+        if self.tab_width == tab_width {
+            return;
+        }
+        let selection_end = self.cursor.selection_end;
+        let end = Loc::at(self.character_idx(&selection_end), selection_end.y);
+        let cursor = self.char_loc();
         self.tab_width = tab_width;
+        self.reload_lines();
+        self.cursor.loc.x = self.display_idx(&cursor);
+        self.cursor.selection_end.x = self.display_idx(&end);
+        self.old_cursor = self.cursor.loc.x;
     }
 
     /// Execute an event, registering it in the undo / redo.
@@ -95,6 +108,9 @@ impl Document {
     /// # Errors
     /// Will return an error if any of the events failed to be reversed.
     pub fn undo(&mut self) -> Result<()> {
+        if self.info.read_only {
+            return Ok(());
+        }
         if let Some(s) = self.event_mgmt.undo(self.take_snapshot()) {
             self.apply_snapshot(s);
         }
@@ -105,6 +121,9 @@ impl Document {
     /// # Errors
     /// Will return an error if any of the events failed to be re-executed.
     pub fn redo(&mut self) -> Result<()> {
+        if self.info.read_only {
+            return Ok(());
+        }
         if let Some(s) = self.event_mgmt.redo(&self.take_snapshot()) {
             self.apply_snapshot(s);
         }
@@ -139,7 +158,9 @@ impl Document {
         let start = self.char_ptr + inc;
         let current = self.lines.get(y)?;
         let byte = Searcher::char_to_raw(start, current);
-        if let Some(mut mtch) = srch.lfind(&current[byte..]) {
+        if start <= current.chars().count()
+            && let Some(mut mtch) = srch.lfind(&current[byte..])
+        {
             mtch.loc.y = y;
             mtch.loc.x += start;
             return Some(mtch);
@@ -157,7 +178,7 @@ impl Document {
             .zip(self.file.get_lines_at(first_uncached)?)
             .find_map(|(index, line)| {
                 let line = Cow::from(line);
-                srch.lfind(line.trim_end_matches(['\n', '\r']))
+                srch.lfind(split_line_ending(&line).0)
                     .map(|found| (index, found))
             })?;
         found.loc.y = index;
@@ -177,16 +198,11 @@ impl Document {
             return Some(mtch);
         }
         // Check antecedent lines for matches
-        let mut line_no = self.loc().y.saturating_sub(1);
-        while let Some(line) = self.lines.get(line_no) {
+        for (line_no, line) in self.lines.get(..self.loc().y)?.iter().enumerate().rev() {
             if let Some(mut mtch) = srch.rfind(line) {
                 mtch.loc.y = line_no;
                 return Some(mtch);
             }
-            if line_no == 0 {
-                break;
-            }
-            line_no = line_no.saturating_sub(1);
         }
         None
     }
@@ -195,16 +211,30 @@ impl Document {
     /// # Errors
     /// Will error if the replacement failed to be executed.
     pub fn replace(&mut self, loc: Loc, target: &str, into: &str) -> Result<()> {
-        self.exe(Event::Delete(loc, target.to_string()))?;
-        self.exe(Event::Insert(loc, into.to_string()))?;
+        let start = self.edit_position(loc)?;
+        let end_x = loc.x.checked_add(target.chars().count()).ok_or(Error::OutOfRange)?;
+        let end = self.edit_position(Loc::at(end_x, loc.y))?;
+        self.edit_text(start..end, into, start + into.chars().count());
         Ok(())
     }
 
     /// Replace all instances of a regex with another string
     pub fn replace_all(&mut self, target: &str, into: &str) {
-        self.move_to(&Loc::at(0, 0));
-        while let Some(mtch) = self.next_match(target, 1) {
-            drop(self.replace(mtch.loc, &mtch.text, into));
+        if self.info.read_only {
+            return;
+        }
+        let mut searcher = Searcher::new(target);
+        self.commit();
+        for y in (0..self.len_lines()).rev() {
+            let Some(line) = self.read_line(y) else {
+                continue;
+            };
+            for found in searcher.rfinds(&line) {
+                // Working backwards keeps original match positions valid, including empty matches.
+                if self.replace(Loc::at(found.loc.x, y), &found.text, into).is_err() {
+                    return;
+                }
+            }
         }
     }
 
@@ -228,13 +258,8 @@ impl Document {
     /// Determines if specified coordinates are out of range of the document.
     /// # Errors
     /// Returns an error when the given coordinates are out of range.
-    /// # Panics
-    /// When you try using this function on a location that has not yet been loaded into buffer
-    /// If you see this error, you should double check that you have used `Document::load_to`
-    /// enough
     pub fn out_of_range(&self, x: usize, y: usize) -> Result<()> {
-        let msg = "Did you forget to use load_to?";
-        if y >= self.len_lines() || x > self.lines.get(y).expect(msg).chars().count() {
+        if y >= self.len_lines() || self.read_line(y).is_none_or(|line| x > line.chars().count()) {
             return Err(Error::OutOfRange);
         }
         Ok(())
@@ -268,7 +293,12 @@ impl Document {
             // Display index isn't in a tab
             idx.saturating_sub(tabs_behind * self.tab_width.saturating_sub(1))
         };
-        idx
+        if loc.x == 0 {
+            return idx;
+        }
+        idx + self.zero_map.get(loc.y).map_or(0, |entries| {
+            entries.partition_point(|&(display, _)| display <= loc.x)
+        })
     }
 
     /// Calculate the display index from the character index on a certain line
@@ -278,17 +308,12 @@ impl Document {
         idx += self.dbl_map.count(loc, false).unwrap_or(0);
         // Account for tab characters
         idx += self.tab_map.count(loc, false).unwrap_or(0) * self.tab_width.saturating_sub(1);
-        idx
+        idx.saturating_sub(self.zero_map.count(loc, false).unwrap_or(0))
     }
 
     /// A utility function to update the character pointer when moving up or down
     fn update_char_ptr(&mut self) {
-        let mut idx = self.loc().x;
-        let dbl_count = self.dbl_map.count(&self.loc(), true).unwrap_or(0);
-        idx = idx.saturating_sub(dbl_count);
-        let tab_count = self.tab_map.count(&self.loc(), true).unwrap_or(0);
-        idx = idx.saturating_sub(tab_count * self.tab_width.saturating_sub(1));
-        self.char_ptr = idx;
+        self.char_ptr = self.character_idx(&self.loc());
     }
 
     /// A utility function to make sure the cursor doesn't go out of range when moving
@@ -357,6 +382,10 @@ impl Document {
             2
         } else if self.is_tab(y, x) {
             self.tab_width
+        } else if self.zero_map.get(y).is_some_and(|line| {
+            line.iter().any(|&(_, character)| x == character)
+        }) {
+            0
         } else {
             1
         }
@@ -372,6 +401,9 @@ impl Document {
     pub fn reload_lines(&mut self) {
         let to = std::mem::take(&mut self.info.loaded_to);
         self.lines.clear();
+        self.dbl_map.map.clear();
+        self.tab_map.map.clear();
+        self.zero_map.map.clear();
         self.load_to(to);
     }
 }

@@ -1,5 +1,5 @@
 use crate::event::{Error, Result};
-use crate::utils::trim;
+use crate::utils::{split_line_ending, trim};
 use crate::{Document, Loc};
 use std::borrow::Cow;
 
@@ -18,9 +18,9 @@ impl Document {
         }
         let slice = self.file.get_line(index)?;
         Some(match Cow::from(slice) {
-            Cow::Borrowed(line) => Cow::Borrowed(line.trim_end_matches(['\n', '\r'])),
+            Cow::Borrowed(line) => Cow::Borrowed(split_line_ending(line).0),
             Cow::Owned(mut line) => {
-                line.truncate(line.trim_end_matches(['\n', '\r']).len());
+                line.truncate(split_line_ending(&line).0.len());
                 Cow::Owned(line)
             }
         })
@@ -55,29 +55,36 @@ impl Document {
     /// # Errors
     /// When out of bounds
     pub fn swap_line_up(&mut self) -> Result<()> {
-        let cursor = self.char_loc();
-        let line = self.line(cursor.y).ok_or(Error::OutOfRange)?;
-        self.insert_line(cursor.y.saturating_sub(1), line)?;
-        self.delete_line(cursor.y + 1)?;
-        self.move_to(&Loc {
-            x: cursor.x,
-            y: cursor.y.saturating_sub(1),
-        });
-        Ok(())
+        let y = self.loc().y.checked_sub(1).ok_or(Error::OutOfRange)?;
+        self.swap_adjacent_lines(y, y)
     }
 
     /// Swap a line downwards
     /// # Errors
     /// When out of bounds
     pub fn swap_line_down(&mut self) -> Result<()> {
+        let y = self.loc().y;
+        self.swap_adjacent_lines(y, y + 1)
+    }
+
+    /// Swap text while leaving the line separators in their original positions.
+    fn swap_adjacent_lines(&mut self, first: usize, destination: usize) -> Result<()> {
+        self.ensure_writable()?;
         let cursor = self.char_loc();
-        let line = self.line(cursor.y).ok_or(Error::OutOfRange)?;
-        self.insert_line(cursor.y + 2, line)?;
-        self.delete_line(cursor.y)?;
-        self.move_to(&Loc {
-            x: cursor.x,
-            y: cursor.y + 1,
-        });
+        let second = first + 1;
+        self.out_of_range(0, second)?;
+        let left = self.read_line(first).ok_or(Error::OutOfRange)?;
+        let right = self.read_line(second).ok_or(Error::OutOfRange)?;
+        let separator = self.line_ending(first).ok_or(Error::OutOfRange)?;
+        let start = self.file.line_to_char(first);
+        let end = self.file.line_to_char(second) + right.chars().count();
+        let replaced = format!("{right}{separator}{left}");
+        let row = if destination == first {
+            start
+        } else {
+            start + right.chars().count() + separator.chars().count()
+        };
+        self.edit_text(start..end, &replaced, row + cursor.x);
         Ok(())
     }
 

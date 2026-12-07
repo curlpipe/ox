@@ -192,29 +192,39 @@ fn store_positions(positions: SmallVec<[(usize, usize); 4]>) -> DblUsize {
 /// Work out the map contents from a string
 #[must_use]
 pub fn form_map(st: &str, tab_width: usize) -> (DblUsize, DblUsize) {
+    let (wide, tabs, _) = form_width_maps(st, tab_width);
+    (wide, tabs)
+}
+
+/// Collect width exceptions in display and character coordinates.
+pub(crate) fn form_width_maps(st: &str, tab_width: usize) -> (DblUsize, DblUsize, DblUsize) {
     if st.is_ascii() {
         let mut tabs = SmallVec::new();
         for (index, _) in st.match_indices('\t') {
             let display = index - tabs.len() + tabs.len() * tab_width;
             tabs.push((display, index));
         }
-        return (Vec::new(), store_positions(tabs));
+        return (Vec::new(), store_positions(tabs), Vec::new());
     }
 
     // Collect common sparse lines on the stack, then allocate only their stored positions.
     let mut dbl = SmallVec::<[_; 4]>::new();
     let mut tab = SmallVec::<[_; 4]>::new();
+    let mut zero = SmallVec::<[_; 4]>::new();
     let mut idx = 0;
     for (char_idx, ch) in st.chars().enumerate() {
         if ch == '\t' {
             tab.push((idx, char_idx));
             idx += tab_width;
-        } else if ch.is_ascii() || ch.width().unwrap_or(1) == 1 {
-            idx += 1;
         } else {
-            dbl.push((idx, char_idx));
-            idx += 2;
+            let width = if ch.is_ascii() { 1 } else { ch.width().unwrap_or(1) };
+            match width {
+                0 => zero.push((idx, char_idx)),
+                2 => dbl.push((idx, char_idx)),
+                _ => (),
+            }
+            idx += width;
         }
     }
-    (store_positions(dbl), store_positions(tab))
+    (store_positions(dbl), store_positions(tab), store_positions(zero))
 }
