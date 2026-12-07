@@ -1,7 +1,7 @@
 use kaolinite::regex;
 #[cfg(test)]
 use kaolinite::{document::*, event::*, map::*, searching::*, utils::*};
-use std::io::Write;
+use std::io::{self, BufReader, Read, Write};
 use std::ops::{Range, RangeBounds};
 use sugars::hmap;
 
@@ -239,6 +239,14 @@ fn char_mapping() {
     let test_data_string1 = "".to_string();
     let test_data_string2 = "\t\t蔼教\t案 srtin".to_string();
     assert_eq!(form_map(&test_data_string1, 4), (vec![], vec![]));
+    assert_eq!(form_map("plain ASCII\r\n", 4), (vec![], vec![]));
+    assert_eq!(form_map("\ta\t\tb", 4), (vec![], vec![(0, 0), (5, 2), (9, 3)]));
+    assert_eq!(form_map("\ta\t\tb", 0), (vec![], vec![(0, 0), (1, 2), (1, 3)]));
+    let (wide, tabs) = form_map("a\t教案語\n", 4);
+    assert_eq!(wide, vec![(5, 2), (7, 3), (9, 4)]);
+    assert_eq!(tabs, vec![(1, 1)]);
+    assert_eq!(wide.capacity(), wide.len());
+    assert_eq!(tabs.capacity(), tabs.len());
     assert_eq!(
         form_map(&test_data_string2, 4),
         (
@@ -334,6 +342,32 @@ fn document_disks() {
     let result = std::fs::read_to_string("tests/data/ghost.txt").unwrap();
     std::fs::remove_file("tests/data/ghost.txt").unwrap();
     assert_eq!(result, st!("\n"));
+}
+
+#[test]
+fn streamed_rope_decodes_across_short_reads() {
+    struct ShortReader<'a> {
+        bytes: &'a [u8],
+        chunk: usize,
+    }
+
+    impl Read for ShortReader<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            let limit = buffer.len().min(self.chunk);
+            self.bytes.read(&mut buffer[..limit])
+        }
+    }
+
+    let mut bytes = vec![b'a'; 65_535];
+    bytes.extend_from_slice("\r\n日本語😃\r\nlast line".as_bytes());
+    bytes.extend_from_slice(b"\xff\xf0\x90\x80x\xe2\x82");
+    let expected = String::from_utf8_lossy(&bytes);
+    for chunk in [1, 2, 3, 17, 65_536] {
+        let reader = BufReader::new(ShortReader { bytes: &bytes, chunk });
+        let rope = kaolinite::document::disk::load_rope_from_reader(reader);
+        assert_eq!(rope, expected.as_ref(), "read size {chunk}");
+        assert_eq!(rope.len_lines(), 3, "read size {chunk}");
+    }
 }
 
 #[test]
@@ -914,6 +948,31 @@ fn document_searching() {
             },
         ],
     );
+}
+
+#[test]
+fn opening_and_reading_do_not_prepare_unvisited_lines() {
+    let mut doc = Document::open(Size::is(100, 1), "tests/data/unicode.txt").unwrap();
+    assert!(doc.file.len_lines() > 4);
+    assert!(doc.lines.is_empty());
+    assert!(doc.dbl_map.map.is_empty());
+    assert!(doc.tab_map.map.is_empty());
+    assert_eq!(doc.info.loaded_to, 0);
+
+    doc.load_to(1);
+    doc.move_page_down();
+    assert_eq!(doc.info.loaded_to, 2);
+    doc.move_page_up();
+    doc.move_page_down();
+    assert_eq!(doc.info.loaded_to, 2);
+
+    assert!(doc.read_line(4).unwrap().contains("world"));
+    assert_eq!(doc.next_match("nonexistent needle", 0), None);
+    assert_eq!(doc.info.loaded_to, 2);
+    assert_eq!(doc.lines.len(), 2);
+
+    assert_eq!(doc.next_match("world", 0).unwrap().loc, Loc::at(6, 4));
+    assert_eq!(doc.info.loaded_to, 5);
 }
 
 #[test]

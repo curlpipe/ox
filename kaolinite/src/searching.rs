@@ -24,9 +24,12 @@ impl Searcher {
 
     /// Find the next match, starting from the left hand side of the string
     pub fn lfind(&mut self, st: &str) -> Option<Match> {
-        self.captures(st)
-            .next()
-            .map(|capture| Self::character_match(capture, st))
+        let found = if self.re.captures_len() == 1 {
+            self.re.find(st)
+        } else {
+            self.captures(st).next()
+        }?;
+        Some(Self::character_match(found, st))
     }
 
     /// Find the next match, starting from the right hand side of the string

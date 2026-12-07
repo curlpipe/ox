@@ -349,30 +349,24 @@ impl LuaUserData for Document {
 }
 
 impl FromLua for FileTypes {
-    fn from_lua(value: LuaValue, lua: &Lua) -> std::result::Result<Self, LuaError> {
+    fn from_lua(value: LuaValue, _: &Lua) -> std::result::Result<Self, LuaError> {
         let mut result = vec![];
         if let LuaValue::Table(table) = value {
             for i in table.pairs::<String, LuaTable>() {
                 let (name, info) = i?;
                 let icon = info.get::<String>("icon")?;
-                let extensions = info
-                    .get::<LuaTable>("extensions")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
-                let files = info
-                    .get::<LuaTable>("files")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
-                let modelines = info
-                    .get::<LuaTable>("modelines")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
+                let list = |key| {
+                    let Ok(values) = info.get::<LuaTable>(key) else {
+                        return Vec::new();
+                    };
+                    values
+                        .pairs::<usize, String>()
+                        .filter_map(|entry| entry.ok().map(|(_, value)| value))
+                        .collect()
+                };
+                let extensions = list("extensions");
+                let files = list("files");
+                let modelines = list("modelines").into_iter().map(Into::into).collect();
                 let color = info.get::<String>("color")?;
                 result.push(FileType {
                     name,

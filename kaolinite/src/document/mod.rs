@@ -4,7 +4,7 @@ use crate::map::CharMap;
 use crate::searching::{Match, Searcher};
 use crate::utils::{modeline, width, Loc, Size};
 use ropey::Rope;
-use std::path::Path;
+use std::{borrow::Cow, path::Path};
 
 pub mod cursor;
 pub mod disk;
@@ -17,7 +17,7 @@ pub use disk::DocumentInfo;
 
 /// A document struct manages a file.
 /// It has tools to read, write and traverse a document.
-/// By default, it uses file buffering so it can open almost immediately.
+/// The rope holds the full document. Display text and width maps are prepared on demand.
 /// To start executing events, remember to use the `Document::exe` function and check out
 /// the documentation for `Event` to learn how to form editing events.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -132,33 +132,37 @@ impl Document {
         self.file.line_to_char(loc.y) + loc.x
     }
 
-    /// Function to search the document to find the next occurance of a regex
+    /// Find the next match. Prepare its line for editing only if a match is found.
     pub fn next_match(&mut self, regex: &str, inc: usize) -> Option<Match> {
-        // Prepare
         let mut srch = Searcher::new(regex);
-        // Check current line for matches
-        let current: String = self
-            .line(self.loc().y)?
-            .chars()
-            .skip(self.char_ptr + inc)
-            .collect();
-        if let Some(mut mtch) = srch.lfind(&current) {
-            mtch.loc.y = self.loc().y;
-            mtch.loc.x += self.char_ptr + inc;
+        let y = self.loc().y;
+        let start = self.char_ptr + inc;
+        let current = self.lines.get(y)?;
+        let byte = Searcher::char_to_raw(start, current);
+        if let Some(mut mtch) = srch.lfind(&current[byte..]) {
+            mtch.loc.y = y;
+            mtch.loc.x += start;
             return Some(mtch);
         }
-        // Check subsequent lines for matches
-        let mut line_no = self.loc().y + 1;
-        self.load_to(line_no + 1);
-        while let Some(line) = self.line(line_no) {
-            if let Some(mut mtch) = srch.lfind(&line) {
-                mtch.loc.y = line_no;
-                return Some(mtch);
+
+        let first = y + 1;
+        for (index, line) in (first..).zip(self.lines.get(first..).unwrap_or_default()) {
+            if let Some(mut found) = srch.lfind(line) {
+                found.loc.y = index;
+                return Some(found);
             }
-            line_no += 1;
-            self.load_to(line_no + 1);
         }
-        None
+        let first_uncached = first.max(self.lines.len());
+        let (index, mut found) = (first_uncached..)
+            .zip(self.file.get_lines_at(first_uncached)?)
+            .find_map(|(index, line)| {
+                let line = Cow::from(line);
+                srch.lfind(line.trim_end_matches(['\n', '\r']))
+                    .map(|found| (index, found))
+            })?;
+        found.loc.y = index;
+        self.load_to(index + 1);
+        Some(found)
     }
 
     /// Function to search the document to find the previous occurance of a regex
@@ -166,20 +170,16 @@ impl Document {
         // Prepare
         let mut srch = Searcher::new(regex);
         // Check current line for matches
-        let current: String = self
-            .line(self.loc().y)?
-            .chars()
-            .take(self.char_ptr)
-            .collect();
-        if let Some(mut mtch) = srch.rfind(&current) {
+        let current = self.lines.get(self.loc().y)?;
+        let byte = Searcher::char_to_raw(self.char_ptr, current);
+        if let Some(mut mtch) = srch.rfind(&current[..byte]) {
             mtch.loc.y = self.loc().y;
             return Some(mtch);
         }
         // Check antecedent lines for matches
-        self.load_to(self.loc().y + 1);
         let mut line_no = self.loc().y.saturating_sub(1);
-        while let Some(line) = self.line(line_no) {
-            if let Some(mut mtch) = srch.rfind(&line) {
+        while let Some(line) = self.lines.get(line_no) {
+            if let Some(mut mtch) = srch.rfind(line) {
                 mtch.loc.y = line_no;
                 return Some(mtch);
             }
@@ -234,7 +234,7 @@ impl Document {
     /// enough
     pub fn out_of_range(&self, x: usize, y: usize) -> Result<()> {
         let msg = "Did you forget to use load_to?";
-        if y >= self.len_lines() || x > self.line(y).expect(msg).chars().count() {
+        if y >= self.len_lines() || x > self.lines.get(y).expect(msg).chars().count() {
             return Err(Error::OutOfRange);
         }
         Ok(())
@@ -293,8 +293,8 @@ impl Document {
 
     /// A utility function to make sure the cursor doesn't go out of range when moving
     fn fix_dangling_cursor(&mut self) {
-        if let Some(line) = self.line(self.loc().y) {
-            if self.loc().x > width(&line, self.tab_width) {
+        if let Some(line) = self.lines.get(self.loc().y) {
+            if self.loc().x > width(line, self.tab_width) {
                 self.select_to_x(line.chars().count());
             }
         } else {

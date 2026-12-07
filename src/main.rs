@@ -158,14 +158,13 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
         holder.blank()?;
         let this_doc = holder.doc_len().saturating_sub(1);
         let current_ptr = holder.ptr.clone();
-        let doc = &mut holder.files.get_atom_mut(current_ptr).unwrap().0[this_doc].doc;
+        let file = &mut holder.files.get_atom_mut(current_ptr).unwrap().0[this_doc];
+        let doc = &mut file.doc;
         doc.exe(Event::Insert(Loc { x: 0, y: 0 }, stdin))?;
         doc.load_to(doc.size.h);
-        let lines = doc.lines.clone();
-        let hl = holder.get_highlighter(this_doc);
-        hl.run(&lines);
+        file.highlighter.run(&doc.lines);
         if cli.flags.read_only {
-            holder.get_doc(this_doc).info.read_only = true;
+            doc.info.read_only = true;
         }
     }
 

@@ -207,14 +207,14 @@ impl Editor {
         let mut doc = Document::open(size, file_name)?;
         // Collect various data from the document
         let tab_width = config!(self.config, document).tab_width;
-        let file_type = config!(self.config, document).file_types.identify(&mut doc);
-        // Set up the document
         doc.set_tab_width(tab_width);
         doc.load_to(size.h);
+        let file_type = config!(self.config, document).file_types.identify(&mut doc);
         // Update in the syntax highlighter
-        let mut highlighter = file_type.as_ref().map_or(Highlighter::new(tab_width), |t| {
-            t.get_highlighter(&self.config, tab_width)
-        });
+        let mut highlighter = file_type.as_ref().map_or_else(
+            || Highlighter::new(tab_width),
+            |t| t.get_highlighter(&self.config, tab_width),
+        );
         highlighter.run(&doc.lines);
         // Add in the file
         let file = FileContainer {

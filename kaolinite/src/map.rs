@@ -1,5 +1,6 @@
 /// map.rs - provides an easy interface to manage characters with large widths
 use crate::utils::{width, Loc};
+use smallvec::SmallVec;
 use std::collections::HashMap;
 use unicode_width::UnicodeWidthChar;
 
@@ -130,27 +131,22 @@ impl CharMap {
     /// Shift lines in the character map up one
     #[allow(clippy::missing_panics_doc)]
     pub fn shift_up(&mut self, loc: usize) {
-        let mut keys: Vec<usize> = self.map.keys().copied().collect();
+        let mut keys: Vec<usize> = self.map.keys().copied().filter(|&key| key >= loc).collect();
         keys.sort_unstable();
         for k in keys {
-            if k >= loc {
-                let v = self.map.remove(&k).unwrap();
-                self.map.insert(k.saturating_sub(1), v);
-            }
+            let v = self.map.remove(&k).unwrap();
+            self.map.insert(k.saturating_sub(1), v);
         }
     }
 
     /// Shift lines in the character map down one
     #[allow(clippy::missing_panics_doc)]
     pub fn shift_down(&mut self, loc: usize) {
-        let mut keys: Vec<usize> = self.map.keys().copied().collect();
+        let mut keys: Vec<usize> = self.map.keys().copied().filter(|&key| key >= loc).collect();
         keys.sort_unstable();
-        keys.reverse();
-        for k in keys {
-            if k >= loc {
-                let v = self.map.remove(&k).unwrap();
-                self.map.insert(k + 1, v);
-            }
+        for k in keys.into_iter().rev() {
+            let v = self.map.remove(&k).unwrap();
+            self.map.insert(k + 1, v);
         }
     }
 
@@ -184,22 +180,41 @@ impl CharMap {
 /// Vector that takes two usize values
 pub type DblUsize = Vec<(usize, usize)>;
 
+/// Store inline positions in an exact-size allocation, or reuse an existing heap allocation.
+fn store_positions(positions: SmallVec<[(usize, usize); 4]>) -> DblUsize {
+    if positions.spilled() {
+        positions.into_vec()
+    } else {
+        positions.as_slice().to_vec()
+    }
+}
+
 /// Work out the map contents from a string
 #[must_use]
 pub fn form_map(st: &str, tab_width: usize) -> (DblUsize, DblUsize) {
-    let mut dbl = vec![];
-    let mut tab = vec![];
+    if st.is_ascii() {
+        let mut tabs = SmallVec::new();
+        for (index, _) in st.match_indices('\t') {
+            let display = index - tabs.len() + tabs.len() * tab_width;
+            tabs.push((display, index));
+        }
+        return (Vec::new(), store_positions(tabs));
+    }
+
+    // Collect common sparse lines on the stack, then allocate only their stored positions.
+    let mut dbl = SmallVec::<[_; 4]>::new();
+    let mut tab = SmallVec::<[_; 4]>::new();
     let mut idx = 0;
     for (char_idx, ch) in st.chars().enumerate() {
         if ch == '\t' {
             tab.push((idx, char_idx));
             idx += tab_width;
-        } else if ch.width().unwrap_or(1) == 1 {
+        } else if ch.is_ascii() || ch.width().unwrap_or(1) == 1 {
             idx += 1;
         } else {
             dbl.push((idx, char_idx));
             idx += 2;
         }
     }
-    (dbl, tab)
+    (store_positions(dbl), store_positions(tab))
 }

@@ -1,6 +1,6 @@
 use crate::event::{Error, Event, Result};
 use crate::map::form_map;
-use crate::utils::{get_range, tab_boundaries_backward};
+use crate::utils::{get_range, soft_tab_at};
 use crate::{Document, Loc};
 use std::ops::RangeBounds;
 
@@ -16,8 +16,7 @@ impl Document {
         let idx = self.loc_to_file_pos(loc);
         self.file.insert(idx, st);
         // Update cache
-        let line: String = self.file.line(loc.y).chars().collect();
-        self.lines[loc.y] = line.trim_end_matches(['\n', '\r']).to_string();
+        self.refresh_cached_line(loc.y);
         // Update unicode map
         let dbl_start = self.dbl_map.shift_insertion(loc, st, self.tab_width);
         let tab_start = self.tab_map.shift_insertion(loc, st, self.tab_width);
@@ -45,9 +44,17 @@ impl Document {
     /// This code will error if the location is invalid
     pub fn delete_with_tab(&mut self, loc: &Loc, st: &str) -> Result<()> {
         // Check for tab spaces
-        let boundaries =
-            tab_boundaries_backward(&self.line(loc.y).unwrap_or_default(), self.tab_width);
-        if boundaries.contains(&loc.x.saturating_add(1)) && !self.in_redo {
+        let line = self
+            .lines
+            .get(loc.y)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let soft_tab = loc
+            .x
+            .saturating_add(1)
+            .checked_sub(self.tab_width)
+            .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
+        if soft_tab && !self.in_redo {
             // Register other delete actions to delete the whole tab
             let mut loc_copy = *loc;
             self.delete(loc.x..=loc.x + st.chars().count(), loc.y)?;
@@ -70,7 +77,7 @@ impl Document {
         R: RangeBounds<usize>,
     {
         let line_start = self.file.try_line_to_char(y)?;
-        let line_end = line_start + self.line(y).ok_or(Error::OutOfRange)?.chars().count();
+        let line_end = line_start + self.lines.get(y).ok_or(Error::OutOfRange)?.chars().count();
         // Extract range information
         let (mut start, mut end) = get_range(&x, line_start, line_end);
         self.valid_range(start, end, y)?;
@@ -94,10 +101,19 @@ impl Document {
         // Update rope
         self.file.remove(start..end);
         // Update cache
-        let line: String = self.file.line(y).chars().collect();
-        self.lines[y] = line.trim_end_matches(['\n', '\r']).to_string();
+        self.refresh_cached_line(y);
         self.old_cursor = self.loc().x;
         Ok(())
+    }
+
+    /// Copy the edited rope line into its existing cache allocation.
+    fn refresh_cached_line(&mut self, y: usize) {
+        let line = self.file.line(y);
+        let cached = &mut self.lines[y];
+        cached.clear();
+        cached.reserve(line.len_bytes());
+        cached.extend(line.chunks());
+        cached.truncate(cached.trim_end_matches(['\n', '\r']).len());
     }
 
     /// Inserts a line into the document.

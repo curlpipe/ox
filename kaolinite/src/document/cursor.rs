@@ -1,5 +1,5 @@
 use crate::event::Status;
-use crate::utils::{tab_boundaries_backward, tab_boundaries_forward, width};
+use crate::utils::{soft_tab_at, width};
 use crate::{Document, Loc};
 use std::ops::Range;
 
@@ -75,9 +75,16 @@ impl Document {
             return Status::StartOfLine;
         }
         // Determine the width of the character to traverse
-        let line = self.line(self.loc().y).unwrap_or_default();
-        let boundaries = tab_boundaries_backward(&line, self.tab_width);
-        let width = if boundaries.contains(&self.char_ptr) {
+        let line = self
+            .lines
+            .get(self.loc().y)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let soft_tab = self
+            .char_ptr
+            .checked_sub(self.tab_width)
+            .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
+        let width = if soft_tab {
             // Push the character pointer up
             self.char_ptr = self
                 .char_ptr
@@ -107,14 +114,17 @@ impl Document {
     /// Select with the cursor right
     pub fn select_right(&mut self) -> Status {
         // Return if already on end of line
-        let line = self.line(self.loc().y).unwrap_or_default();
-        let width = width(&line, self.tab_width);
+        let line = self
+            .lines
+            .get(self.loc().y)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let width = width(line, self.tab_width);
         if width == self.loc().x {
             return Status::EndOfLine;
         }
         // Determine the width of the character to traverse
-        let boundaries = tab_boundaries_forward(&line, self.tab_width);
-        let width = if boundaries.contains(&self.char_ptr) {
+        let width = if soft_tab_at(line, self.char_ptr, self.tab_width) {
             // Push the character pointer up
             self.char_ptr += self.tab_width.saturating_sub(1);
             // There are spaces that should be treated as tabs (so should traverse the tab width)
@@ -209,17 +219,18 @@ impl Document {
         self.old_cursor = 0;
         // Calculate where to move the cursor
         let new_cursor_y = self.cursor.loc.y + self.size.h;
-        if new_cursor_y <= self.len_lines() {
+        let lines = self.len_lines();
+        if new_cursor_y <= lines {
             // Cursor is in range, move to the new location and shift down offset proportionally
             self.cursor.loc.y = new_cursor_y;
             self.offset.y += self.size.h;
-        } else if self.len_lines() < self.offset.y + self.size.h {
+        } else if lines < self.offset.y + self.size.h {
             // End line is in view, no need to move offset
-            self.cursor.loc.y = self.len_lines().saturating_sub(1);
+            self.cursor.loc.y = lines.saturating_sub(1);
         } else {
             // Cursor would be out of range (adjust to bottom of document)
-            self.cursor.loc.y = self.len_lines().saturating_sub(1);
-            self.offset.y = self.len_lines().saturating_sub(self.size.h);
+            self.cursor.loc.y = lines.saturating_sub(1);
+            self.offset.y = lines.saturating_sub(self.size.h);
         }
         // Clean up
         self.load_to(self.offset.y + self.size.h);
@@ -284,8 +295,6 @@ impl Document {
         // Correct the character pointer
         self.update_char_ptr();
         self.bring_cursor_in_viewport();
-        // Load any lines necessary
-        self.load_to(self.offset.y + self.size.h);
     }
 
     /// Move the view down

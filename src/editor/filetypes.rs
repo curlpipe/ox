@@ -4,7 +4,33 @@ use crate::editor::Config;
 use kaolinite::utils::get_file_name;
 use kaolinite::Document;
 use std::path::Path;
+use std::sync::OnceLock;
 use synoptic::{from_extension, Highlighter, Regex};
+
+/// A configured modeline regex, compiled on its first use and reused on later opens.
+#[derive(Debug, Clone)]
+pub(crate) struct Modeline {
+    pattern: String,
+    regex: OnceLock<Option<Regex>>,
+}
+
+impl From<String> for Modeline {
+    fn from(pattern: String) -> Self {
+        Self {
+            pattern,
+            regex: OnceLock::new(),
+        }
+    }
+}
+
+impl Modeline {
+    fn matches(&self, line: &str) -> bool {
+        self.regex
+            .get_or_init(|| Regex::new(&format!("^{}\\s*$", self.pattern)).ok())
+            .as_ref()
+            .is_some_and(|regex| regex.is_match(line))
+    }
+}
 
 /// A struct to store different file types and provide utilities for finding the correct one
 #[derive(Default, Debug, Clone)]
@@ -55,7 +81,7 @@ pub struct FileType {
     /// The extensions that files of this type have
     pub extensions: Vec<String>,
     /// The modelines that files of this type have
-    pub modelines: Vec<String>,
+    pub(crate) modelines: Vec<Modeline>,
     /// The colour associated with this file type
     pub color: String,
 }
@@ -78,10 +104,7 @@ impl FileType {
     pub fn fits(&self, extension: &str, file_name: &str, first_line: &str) -> bool {
         self.extensions.iter().any(|ext| ext == extension)
             || self.files.iter().any(|name| name == file_name)
-            || self.modelines.iter().any(|modeline| {
-                Regex::new(&format!("^{modeline}\\s*$"))
-                    .is_ok_and(|regex| regex.is_match(first_line))
-            })
+            || self.modelines.iter().any(|modeline| modeline.matches(first_line))
     }
 
     /// Identify the correct highlighter to use

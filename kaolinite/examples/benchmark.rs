@@ -75,14 +75,18 @@ fn run(path: &Path) -> Result<(), Box<dyn Error>> {
 
     let mut opens = Vec::with_capacity(OPEN_REPETITIONS);
     let mut first_views = Vec::with_capacity(OPEN_REPETITIONS);
+    let mut ready = Vec::with_capacity(OPEN_REPETITIONS);
     for _ in 0..OPEN_REPETITIONS {
         let (document, elapsed) = timed(|| Document::open(VIEWPORT, path));
         let mut document = document?;
         opens.push(elapsed);
-        first_views.push(timed(|| document.load_to(VIEWPORT.h)).1);
+        let (_, first_view) = timed(|| document.load_to(VIEWPORT.h));
+        first_views.push(first_view);
+        ready.push(elapsed + first_view);
     }
     print_median("Open file", opens);
     print_median("Load first viewport", first_views);
+    print_median("Open + first viewport", ready);
 
     let mut document = Document::open(VIEWPORT, path)?;
     document.load_to(VIEWPORT.h);

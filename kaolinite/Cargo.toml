@@ -15,6 +15,7 @@ categories = ["text-processing"]
 error_set = "0.7"
 regex = "1"
 ropey = "1.6.1"
+smallvec = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]

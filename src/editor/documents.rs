@@ -191,9 +191,12 @@ impl FileLayout {
             Self::Atom(containers, _) => {
                 // Scan this atom for any documents
                 for (ptr, container) in containers.iter().enumerate() {
-                    let file_path = container.doc.file_name.as_ref();
-                    let file_path = file_path.map(|f| get_absolute_path(f).unwrap_or_default());
-                    if file_path == Some(path.to_string()) {
+                    let Some(file_path) = container.doc.file_name.as_deref() else {
+                        continue;
+                    };
+                    if (!path.is_empty() && file_path == path)
+                        || get_absolute_path(file_path).unwrap_or_default() == path
+                    {
                         return Some((idx, ptr));
                     }
                 }

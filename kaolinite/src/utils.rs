@@ -109,6 +109,18 @@ pub fn width_char(ch: &char, tab_width: usize) -> usize {
     }
 }
 
+/// Check one leading-space tab group at its starting character index.
+pub(crate) fn soft_tab_at(line: &str, start: usize, tab_width: usize) -> bool {
+    if tab_width == 0 || start % tab_width != 0 {
+        return false;
+    }
+    // A prefix of ASCII spaces has the same byte and character offsets.
+    line.as_bytes()
+        .get(..start.saturating_add(tab_width))
+        .is_some_and(|prefix| prefix.iter().all(|&byte| byte == b' '))
+        && start < width(line, tab_width)
+}
+
 /// Utility function to take a line and determine where spaces should be treated as tabs (forwards)
 #[must_use]
 pub fn tab_boundaries_forward(line: &str, tab_width: usize) -> Vec<usize> {
@@ -150,12 +162,17 @@ pub fn tab_boundaries_backward(line: &str, tab_width: usize) -> Vec<usize> {
 /// Will get the absolute path to a file
 #[must_use]
 pub fn get_absolute_path(path: &str) -> Option<String> {
-    let abs = std::fs::canonicalize(path).ok()?;
-    let mut abs = abs.to_string_lossy().to_string();
-    if abs.starts_with("\\\\?\\") {
-        abs = abs[4..].to_string();
+    let path = std::fs::canonicalize(path).ok()?;
+    Some(canonical_path_name(&path))
+}
+
+/// Convert an already canonical path to the document's stored filename format.
+pub(crate) fn canonical_path_name(path: &Path) -> String {
+    let name = path.to_string_lossy();
+    match name.strip_prefix("\\\\?\\") {
+        Some(name) => name.to_owned(),
+        None => name.into_owned(),
     }
-    Some(abs)
 }
 
 /// Will get the file name from a file

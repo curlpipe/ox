@@ -1,12 +1,29 @@
 use crate::event::{Error, Result};
 use crate::utils::trim;
 use crate::{Document, Loc};
+use std::borrow::Cow;
 
 impl Document {
     /// Get the line at a specified index
     #[must_use]
     pub fn line(&self, line: usize) -> Option<String> {
         self.lines.get(line).cloned()
+    }
+
+    /// Read a line without preparing it or the lines before it for display.
+    #[must_use]
+    pub fn read_line(&self, index: usize) -> Option<Cow<'_, str>> {
+        if let Some(line) = self.lines.get(index) {
+            return Some(Cow::Borrowed(line));
+        }
+        let slice = self.file.get_line(index)?;
+        Some(match Cow::from(slice) {
+            Cow::Borrowed(line) => Cow::Borrowed(line.trim_end_matches(['\n', '\r'])),
+            Cow::Owned(mut line) => {
+                line.truncate(line.trim_end_matches(['\n', '\r']).len());
+                Cow::Owned(line)
+            }
+        })
     }
 
     /// Get the line at a specified index and trim it

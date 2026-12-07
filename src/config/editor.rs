@@ -464,11 +464,28 @@ impl LuaUserData for Editor {
             }
             Ok(())
         });
-        methods.add_method_mut("get", |_, editor, ()| {
-            if let Some(doc) = editor.try_doc_mut() {
-                let lines = doc.len_lines();
-                doc.load_to(lines);
-                let contents = doc.lines.join("\n");
+        methods.add_method("get", |_, editor, ()| {
+            if let Some(doc) = editor.try_doc() {
+                let cached = doc.lines.len();
+                let remaining = doc.len_lines().saturating_sub(cached);
+                if remaining == 0 {
+                    return Ok(Some(doc.lines.join("\n")));
+                }
+                // Match the LF-joined text without filling the line and width caches.
+                let mut contents = String::with_capacity(doc.file.len_bytes());
+                for (index, line) in doc.lines.iter().enumerate() {
+                    if index != 0 {
+                        contents.push('\n');
+                    }
+                    contents.push_str(line);
+                }
+                for (index, line) in (cached..).zip(doc.file.lines_at(cached)).take(remaining) {
+                    if index != 0 {
+                        contents.push('\n');
+                    }
+                    let text = std::borrow::Cow::from(line);
+                    contents.push_str(text.trim_end_matches(['\n', '\r']));
+                }
                 Ok(Some(contents))
             } else {
                 Ok(None)
@@ -489,17 +506,15 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        methods.add_method_mut("get_character_at", |_, editor, (x, y): (usize, usize)| {
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.load_to(y);
+        methods.add_method("get_character_at", |_, editor, (x, y): (usize, usize)| {
+            if let Some(doc) = editor.try_doc() {
                 let y = y.saturating_sub(1);
                 let ch = doc
-                    .line(y)
+                    .read_line(y)
                     .unwrap_or_default()
                     .chars()
                     .nth(x)
                     .map_or_else(String::new, |ch| ch.to_string());
-                editor.update_highlighter();
                 Ok(Some(ch))
             } else {
                 Ok(None)
@@ -514,12 +529,10 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        methods.add_method_mut("get_line_at", |_, editor, y: usize| {
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.load_to(y);
+        methods.add_method("get_line_at", |_, editor, y: usize| {
+            if let Some(doc) = editor.try_doc() {
                 let y = y.saturating_sub(1);
-                let line = doc.line(y).unwrap_or_default();
-                editor.update_highlighter();
+                let line = doc.read_line(y).unwrap_or_default().into_owned();
                 Ok(Some(line))
             } else {
                 Ok(None)

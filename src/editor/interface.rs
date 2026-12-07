@@ -1,6 +1,6 @@
 /// Functions for rendering the UI
 use crate::config::SyntaxHighlighting as SH;
-use crate::editor::{FTParts, FileLayout};
+use crate::editor::{FTParts, FileContainer, FileLayout};
 use crate::error::{OxError, Result};
 use crate::events::wait_for_event_hog;
 use crate::ui::{key_event, size, Feedback};
@@ -207,10 +207,12 @@ impl Editor {
         // Update all document's size
         let updates = self.files.update_doc_sizes(&self.render_cache.span, self);
         for (ptr, doc_idx, new_size) in updates {
-            let doc = &mut self.files.get_atom_mut(ptr.clone()).unwrap().0[doc_idx].doc;
-            doc.size = new_size;
-            doc.load_to(doc.offset.y + doc.size.h + 1);
-            self.update_highlighter_for(&ptr, doc_idx);
+            let file = &mut self.files.get_atom_mut(ptr).unwrap().0[doc_idx];
+            file.doc.size = new_size;
+            file.doc.load_to(file.doc.offset.y + file.doc.size.h + 1);
+            if self.active {
+                Self::highlight_loaded_lines(file);
+            }
         }
         // Hide the cursor before rendering
         self.terminal.hide_cursor();
@@ -884,41 +886,27 @@ impl Editor {
 
     /// Append any missed lines to the syntax highlighter
     pub fn update_highlighter(&mut self) {
-        if let Some((_, doc_idx)) = self.files.get_atom(self.ptr.clone()) {
-            self.update_highlighter_for(&self.ptr.clone(), doc_idx);
-        }
-    }
-
-    /// Update highlighter of a certain document
-    pub fn update_highlighter_for(&mut self, ptr: &[usize], doc: usize) {
-        let percieved = self.highlighter_for(ptr.to_owned(), doc).line_ref.len();
         if self.active {
-            if let Some((ref mut fcs, _)) = self.files.get_atom_mut(ptr.to_owned()) {
-                let actual = fcs[doc].doc.info.loaded_to;
-                if percieved < actual {
-                    let diff = actual.saturating_sub(percieved);
-                    for i in 0..diff {
-                        let line = fcs[doc].doc.lines[percieved + i].clone();
-                        fcs[doc].highlighter.append(&line);
-                    }
-                }
+            if let Some(file) = self.files.get_mut(self.ptr.clone()) {
+                Self::highlight_loaded_lines(file);
             }
         }
     }
 
-    /// Returns a highlighter at a certain index
-    pub fn get_highlighter(&mut self, idx: usize) -> &mut Highlighter {
-        &mut self.files.get_atom_mut(self.ptr.clone()).unwrap().0[idx].highlighter
+    /// Keep multiline syntax state in order as the prepared prefix grows.
+    fn highlight_loaded_lines(file: &mut FileContainer) {
+        let highlighted = file.highlighter.line_ref.len();
+        let prepared = file.doc.info.loaded_to;
+        if highlighted < prepared {
+            for line in &file.doc.lines[highlighted..prepared] {
+                file.highlighter.append(line);
+            }
+        }
     }
 
     /// Gets a mutable reference to the current document
     pub fn highlighter(&mut self) -> &mut Highlighter {
         &mut self.files.get_mut(self.ptr.clone()).unwrap().highlighter
-    }
-
-    /// Gets a mutable reference to the current document
-    pub fn highlighter_for(&self, ptr: Vec<usize>, doc: usize) -> &Highlighter {
-        &self.files.get_atom(ptr).unwrap().0[doc].highlighter
     }
 
     /// Reload the whole document in the highlighter
