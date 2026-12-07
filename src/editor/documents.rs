@@ -1,5 +1,5 @@
 /// Tools for placing all information about open files into one place
-use crate::editor::{get_absolute_path, Editor, FileType};
+use crate::editor::{get_absolute_path, FileType};
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
 use crate::Loc;
@@ -140,28 +140,16 @@ impl FileLayout {
 
     /// Work out if a certain index on a certain line is empty
     pub fn is_empty_at(y: usize, x: usize, span: &Span) -> bool {
-        let line = Self::line(y, span);
-        !line.is_empty() && !line.iter().any(|(_, _, cols)| cols.contains(&x))
-    }
-
-    /// Update the sizes of documents
-    pub fn update_doc_sizes(&self, span: &Span, ed: &Editor) -> Vec<(Vec<usize>, usize, Size)> {
-        let mut result = vec![];
-        // For each atom
-        for (idx, rows, cols) in span {
-            if let Some((fcs, _)) = self.get_atom(idx.clone()) {
-                // For each document in this atom
-                for (doc, _) in fcs.iter().enumerate() {
-                    // Work out correct new document width
-                    let new_size = Size {
-                        h: rows.end.saturating_sub(rows.start + ed.push_down + 1),
-                        w: cols.end.saturating_sub(cols.start + ed.dent_for(idx, doc)),
-                    };
-                    result.push((idx.clone(), doc, new_size));
+        let mut row_exists = false;
+        for (_, rows, columns) in span {
+            if rows.contains(&y) {
+                if columns.contains(&x) {
+                    return false;
                 }
+                row_exists = true;
             }
         }
-        result
+        row_exists
     }
 
     /// Work out how many files are currently open

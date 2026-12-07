@@ -429,8 +429,19 @@ impl Editor {
 
     /// Load the configuration values
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
+        let source = Config::get_user_provided_config(path);
+        self.load_config_source(path, source.as_deref(), lua)
+    }
+
+    /// Apply a configuration that startup has already read from disk.
+    pub fn load_config_source(
+        &mut self,
+        path: &str,
+        source: Option<&str>,
+        lua: &Lua,
+    ) -> Option<LuaError> {
         self.config_path = path.to_string();
-        let result = Config::read(path, lua);
+        let result = Config::read(source, lua);
         // Display any warnings if the user configuration couldn't be found
         match result {
             Ok(()) => (),

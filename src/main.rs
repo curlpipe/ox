@@ -48,22 +48,24 @@ fn main() {
     cli.basic_options();
 
     // Activate configuration assistant if applicable
-    let no_config = Config::get_user_provided_config(&cli.config_path).is_none();
+    let mut user_config = Config::get_user_provided_config(&cli.config_path);
+    let no_config = user_config.is_none();
     if no_config || cli.flags.config_assist {
         if let Err(err) = Assistant::run(no_config) {
             panic!("{err:?}");
         }
+        user_config = Config::get_user_provided_config(&cli.config_path);
     }
 
     // Run the editor
-    let result = run(&cli);
+    let result = run(&cli, user_config);
     if let Err(err) = result {
         panic!("{err:?}");
     }
 }
 /// Run the editor
 #[allow(clippy::too_many_lines)]
-fn run(cli: &CommandLineInterface) -> Result<()> {
+fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     // Create lua interpreter
     let lua = Lua::new();
 
@@ -86,7 +88,9 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
 
     // Load config and initialise
     lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    let result = ged!(mut &editor).load_config(&cli.config_path, &lua);
+    let result =
+        ged!(mut &editor).load_config_source(&cli.config_path, user_config.as_deref(), &lua);
+    drop(user_config);
     if let Some(err) = result {
         // Handle error if available
         handle_lua_error("configuration", Err(err), &mut ged!(mut &editor).feedback);
@@ -109,7 +113,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     let file_types = lua
         .globals()
         .get("file_types")
-        .unwrap_or(Value::Table(lua.create_table()?));
+        .unwrap_or(Value::Nil);
     let file_types = FileTypes::from_lua(file_types, &lua).unwrap_or_default();
     ged!(mut &editor)
         .config

@@ -133,17 +133,17 @@ impl Config {
         });
 
         // Push in configuration globals
-        lua.globals().set("syntax", syntax_highlighting.clone())?;
-        lua.globals().set("line_numbers", line_numbers.clone())?;
-        lua.globals()
-            .set("greeting_message", greeting_message.clone())?;
-        lua.globals().set("help_message", help_message.clone())?;
-        lua.globals().set("status_line", status_line.clone())?;
-        lua.globals().set("tab_line", tab_line.clone())?;
-        lua.globals().set("file_tree", file_tree.clone())?;
-        lua.globals().set("colors", colors.clone())?;
-        lua.globals().set("terminal", terminal.clone())?;
-        lua.globals().set("document", document.clone())?;
+        let globals = lua.globals();
+        globals.set("syntax", syntax_highlighting.clone())?;
+        globals.set("line_numbers", line_numbers.clone())?;
+        globals.set("greeting_message", greeting_message.clone())?;
+        globals.set("help_message", help_message.clone())?;
+        globals.set("status_line", status_line.clone())?;
+        globals.set("tab_line", tab_line.clone())?;
+        globals.set("file_tree", file_tree.clone())?;
+        globals.set("colors", colors.clone())?;
+        globals.set("terminal", terminal.clone())?;
+        globals.set("document", document.clone())?;
 
         // Define task list
         let task_manager_clone = Arc::clone(&task_manager);
@@ -153,7 +153,7 @@ impl Config {
                 task_manager_clone.lock().unwrap().execution_list()
             ))
         })?;
-        lua.globals().set("get_task_list", get_task_list)?;
+        globals.set("get_task_list", get_task_list)?;
 
         // Provide a function "after" to run a function after n seconds
         let task_manager_clone = Arc::clone(&task_manager);
@@ -165,7 +165,7 @@ impl Config {
                 .attach(delay, target, false);
             Ok(())
         })?;
-        lua.globals().set("after", after)?;
+        globals.set("after", after)?;
 
         // Provide a function "every" to run a function every n seconds
         let task_manager_clone = Arc::clone(&task_manager);
@@ -177,7 +177,7 @@ impl Config {
                 .attach(delay, target, true);
             Ok(())
         })?;
-        lua.globals().set("every", every)?;
+        globals.set("every", every)?;
 
         Ok(Config {
             syntax_highlighting,
@@ -194,21 +194,19 @@ impl Config {
         })
     }
 
-    /// Actually take the configuration file, open it and interpret it
-    pub fn read(path: &str, lua: &Lua) -> Result<()> {
+    /// Run the bundled defaults, optional user configuration and built-in plugins in order.
+    pub fn read(user_config: Option<&str>, lua: &Lua) -> Result<()> {
         // Load the default config to start with
         lua.load(DEFAULT_CONFIG).exec()?;
 
-        // Attempt to read config file from home directory
-        let user_provided = Self::get_user_provided_config(path);
-        let mut user_provided_config = false;
-        if let Some(config) = user_provided {
+        let user_provided_config = user_config.is_some();
+        if let Some(config) = user_config {
             // Reset plugin status based on built-in configuration file
-            lua.load("plugins = {}").exec()?;
-            lua.load("builtins = {}").exec()?;
+            let globals = lua.globals();
+            globals.set("plugins", lua.create_table()?)?;
+            globals.set("builtins", lua.create_table()?)?;
             // Load in user-defined configuration file
             lua.load(config).exec()?;
-            user_provided_config = true;
         }
 
         // Determine whether or not to load built-in plugins
@@ -242,23 +240,14 @@ impl Config {
     pub fn load_bi(name: &str, user_provided_config: bool, lua: &Lua) -> bool {
         if user_provided_config {
             // Get list of requested built-in plugins
-            let plugins: Vec<String> = lua
+            lua
                 .globals()
                 .get::<LuaTable>("builtins")
                 .unwrap()
                 .sequence_values()
                 .filter_map(std::result::Result::ok)
-                .collect();
-            // If the user wants to load the plug-in but it isn't available
-            if let Some(idx) = plugins.iter().position(|p| p.ends_with(name)) {
-                // User wants the plug-in
-                let path = &plugins[idx];
-                // true if plug-in isn't avilable
-                !std::path::Path::new(path).exists()
-            } else {
-                // User doesn't want the plug-in
-                false
-            }
+                .find(|path: &String| path.ends_with(name))
+                .is_some_and(|path| !std::path::Path::new(&path).exists())
         } else {
             // User hasn't provided configuration file, check for local copy
             !lua.globals()
@@ -352,8 +341,7 @@ impl FromLua for FileTypes {
     fn from_lua(value: LuaValue, _: &Lua) -> std::result::Result<Self, LuaError> {
         let mut result = vec![];
         if let LuaValue::Table(table) = value {
-            for i in table.pairs::<String, LuaTable>() {
-                let (name, info) = i?;
+            table.for_each::<String, LuaTable>(|name, info| {
                 let icon = info.get::<String>("icon")?;
                 let list = |key| {
                     let Ok(values) = info.get::<LuaTable>(key) else {
@@ -376,7 +364,8 @@ impl FromLua for FileTypes {
                     modelines,
                     color,
                 });
-            }
+                Ok(())
+            })?;
         }
         Ok(Self { types: result })
     }
