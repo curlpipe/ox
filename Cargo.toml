@@ -6,9 +6,9 @@ members = [
 
 [package]
 name = "ox"
-version = "0.7.7"
-edition = "2021"
-authors = ["Curlpipe <11898833+curlpipe@users.noreply.github.com>"]
+version = "0.8.0"
+edition = "2024"
+authors = ["curlpipe <11898833+curlpipe@users.noreply.github.com>"]
 description = "A simple but flexible text editor."
 homepage = "https://github.com/curlpipe/ox"
 repository = "https://github.com/curlpipe/ox"
@@ -40,7 +40,7 @@ kaolinite = { path = "./kaolinite" }
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 error_set = "0.7"
 shellexpand = "3.1.0"
-synoptic = "2.2.9"
+synoptic = { path = "../synoptic" }
 regex = "1.11.1"
 
 # Non-windows dependencies (for terminal)

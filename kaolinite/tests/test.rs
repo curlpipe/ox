@@ -935,15 +935,12 @@ fn document_indices() {
 
 #[test]
 fn file_paths() {
-    assert!(get_absolute_path("tests/data/unicode.txt")
-        .unwrap()
-        .starts_with("/home/"));
-    assert!(get_absolute_path("tests/data/unicode.txt")
-        .unwrap()
-        .starts_with("/home/"));
+    let absolute = get_absolute_path("tests/data/unicode.txt").unwrap();
+    let absolute = std::path::Path::new(&absolute);
+    assert!(absolute.is_absolute());
     assert_eq!(
-        get_file_name("tests/data/unicode.txt"),
-        Some(st!("unicode.txt"))
+        absolute.canonicalize().unwrap(),
+        std::fs::canonicalize("tests/data/unicode.txt").unwrap()
     );
     assert_eq!(
         get_file_name("tests/data/unicode.txt"),

@@ -1,1 +1,2 @@
 *.oxrc linguist-language=Lua
+kaolinite/tests/data/*.txt text eol=lf

@@ -242,7 +242,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (before event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("before:paste", lua)?;
         for listener in listeners {
             handle_lua_error(
@@ -270,7 +270,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (after event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("paste", lua)?;
         for listener in listeners {
             handle_lua_error(

@@ -294,7 +294,7 @@ impl FileLayout {
     ) -> Option<(&mut Vec<FileContainer>, &mut usize)> {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => None,
-            Self::Atom(ref mut containers, ref mut ptr) => Some((containers, ptr)),
+            Self::Atom(containers, ptr) => Some((containers, ptr)),
             Self::SideBySide(layouts) => {
                 let subidx = idx.remove(0);
                 layouts.get_mut(subidx)?.0.get_atom_mut(idx)
@@ -327,7 +327,7 @@ impl FileLayout {
     pub fn move_to(&mut self, mut idx: Vec<usize>, ptr: usize) {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => (),
-            Self::Atom(_, ref mut old_ptr) => *old_ptr = ptr,
+            Self::Atom(_, old_ptr) => *old_ptr = ptr,
             Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts[subidx].0.move_to(idx, ptr);
