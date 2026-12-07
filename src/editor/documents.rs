@@ -218,15 +218,7 @@ impl FileLayout {
     pub fn get_raw(&self, mut idx: Vec<usize>) -> Option<&FileLayout> {
         match self {
             Self::None | Self::Atom(_, _) | Self::FileTree | Self::Terminal(_) => Some(self),
-            Self::SideBySide(layouts) => {
-                if idx.is_empty() {
-                    Some(self)
-                } else {
-                    let subidx = idx.remove(0);
-                    layouts.get(subidx)?.0.get_raw(idx)
-                }
-            }
-            Self::TopToBottom(layouts) => {
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 if idx.is_empty() {
                     Some(self)
                 } else {
@@ -244,11 +236,7 @@ impl FileLayout {
         } else {
             match self {
                 Self::None | Self::Atom(_, _) | Self::FileTree | Self::Terminal(_) => Some(self),
-                Self::SideBySide(layouts) => {
-                    let subidx = idx.remove(0);
-                    layouts.get_mut(subidx)?.0.get_raw_mut(idx)
-                }
-                Self::TopToBottom(layouts) => {
+                Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                     let subidx = idx.remove(0);
                     layouts.get_mut(subidx)?.0.get_raw_mut(idx)
                 }
@@ -276,11 +264,7 @@ impl FileLayout {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => None,
             Self::Atom(containers, ptr) => Some((containers, *ptr)),
-            Self::SideBySide(layouts) => {
-                let subidx = idx.remove(0);
-                layouts.get(subidx)?.0.get_atom(idx)
-            }
-            Self::TopToBottom(layouts) => {
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts.get(subidx)?.0.get_atom(idx)
             }
@@ -295,11 +279,7 @@ impl FileLayout {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => None,
             Self::Atom(containers, ptr) => Some((containers, ptr)),
-            Self::SideBySide(layouts) => {
-                let subidx = idx.remove(0);
-                layouts.get_mut(subidx)?.0.get_atom_mut(idx)
-            }
-            Self::TopToBottom(layouts) => {
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts.get_mut(subidx)?.0.get_atom_mut(idx)
             }

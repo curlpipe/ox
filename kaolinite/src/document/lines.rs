@@ -6,14 +6,14 @@ impl Document {
     /// Get the line at a specified index
     #[must_use]
     pub fn line(&self, line: usize) -> Option<String> {
-        Some(self.lines.get(line)?.to_string())
+        self.lines.get(line).cloned()
     }
 
     /// Get the line at a specified index and trim it
     #[must_use]
     pub fn line_trim(&self, line: usize, start: usize, length: usize) -> Option<String> {
-        let line = self.line(line);
-        Some(trim(&line?, start, length, self.tab_width))
+        let line = self.lines.get(line)?;
+        Some(trim(line, start, length, self.tab_width))
     }
 
     /// Returns the number of lines in the document
@@ -66,7 +66,7 @@ impl Document {
 
     /// Select a line at a location
     pub fn select_line_at(&mut self, y: usize) {
-        let len = self.line(y).unwrap_or_default().chars().count();
+        let len = self.lines.get(y).map_or(0, |line| line.chars().count());
         self.move_to(&Loc { x: 0, y });
         self.select_to(&Loc { x: len, y });
     }

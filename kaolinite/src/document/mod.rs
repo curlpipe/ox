@@ -336,22 +336,18 @@ impl Document {
     /// x is the display index.
     #[must_use]
     pub fn is_dbl_width(&self, y: usize, x: usize) -> bool {
-        if let Some(line) = self.dbl_map.get(y) {
-            line.iter().any(|i| x == i.1)
-        } else {
-            false
-        }
+        self.dbl_map.get(y).is_some_and(|line| {
+            line.iter().any(|&(_, character)| x == character)
+        })
     }
 
     /// Determine if a character at a certain location is a tab character.
     /// x is the display index.
     #[must_use]
     pub fn is_tab(&self, y: usize, x: usize) -> bool {
-        if let Some(line) = self.tab_map.get(y) {
-            line.iter().any(|i| x == i.1)
-        } else {
-            false
-        }
+        self.tab_map.get(y).is_some_and(|line| {
+            line.iter().any(|&(_, character)| x == character)
+        })
     }
 
     /// Determine the width of a character at a certain location

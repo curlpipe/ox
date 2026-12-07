@@ -7,13 +7,14 @@ function merge_event_mapping()
         if global_event_mapping[key] ~= nil then
             table.insert(global_event_mapping[key], f)
         else
-            global_event_mapping[key] = {f,}
+            global_event_mapping[key] = {f}
         end
     end
     event_mapping = {}
 end
 
-for c, path in ipairs(plugins) do
+-- Save each script's bindings before loading the next one so listeners keep their load order.
+for _, path in ipairs(plugins) do
     merge_event_mapping()
     dofile(path)
 end
@@ -29,12 +30,11 @@ function remap_keys(from, to)
             for i = 1, #global_event_mapping[from] do
                 table.insert(global_event_mapping[to], global_event_mapping[from][i])
             end
-            global_event_mapping[from] = nil
         else
             -- Transfer name to char
             global_event_mapping[to] = global_event_mapping[from]
-            global_event_mapping[from] = nil
         end
+        global_event_mapping[from] = nil
     end
 end
 

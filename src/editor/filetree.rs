@@ -525,20 +525,18 @@ impl Editor {
 
     /// Toggle a directory to expand or contract
     pub fn file_tree_toggle_dir(&mut self) {
-        if let Some(file_tree) = &mut self.file_tree {
-            if let Some(file_name) = self.file_tree_selection.as_ref() {
-                if let Some(node) = file_tree.get_mut(file_name) {
-                    if let FileTree::Dir { files, .. } = node {
-                        if files.is_some() {
-                            // Clear expansion if already expanded
-                            *files = None;
-                        } else {
-                            // Expand if not already expanded
-                            node.expand();
-                        }
-                    }
-                }
-            }
+        let Some((file_tree, file_name)) =
+            self.file_tree.as_mut().zip(self.file_tree_selection.as_ref())
+        else {
+            return;
+        };
+        let Some(node @ FileTree::Dir { .. }) = file_tree.get_mut(file_name) else {
+            return;
+        };
+        if let FileTree::Dir { files: files @ Some(_), .. } = node {
+            *files = None;
+        } else {
+            node.expand();
         }
     }
 
@@ -550,21 +548,20 @@ impl Editor {
         Ok(())
     }
 
-    /// Expand this tree up to the parent
+    /// Make the selected directory the root of the file tree.
     pub fn file_tree_move_into(&mut self) {
-        if let Some(file_tree) = &mut self.file_tree {
-            if let Some(file_name) = self.file_tree_selection.as_ref() {
-                if let Some(node) = file_tree.get_mut(file_name) {
-                    if let FileTree::Dir { files, .. } = node {
-                        if files.is_none() {
-                            // Expand if not already expanded
-                            node.expand();
-                        }
-                        *file_tree = node.clone();
-                    }
-                }
-            }
+        let Some((file_tree, file_name)) =
+            self.file_tree.as_mut().zip(self.file_tree_selection.as_ref())
+        else {
+            return;
+        };
+        let Some(node @ FileTree::Dir { .. }) = file_tree.get_mut(file_name) else {
+            return;
+        };
+        if matches!(node, FileTree::Dir { files: None, .. }) {
+            node.expand();
         }
+        *file_tree = node.clone();
     }
 
     /// Move to the top of the file tree

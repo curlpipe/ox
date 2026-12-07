@@ -212,14 +212,14 @@ impl Config {
         }
 
         // Determine whether or not to load built-in plugins
-        let builtins: Vec<(&str, &str)> = vec![
+        let builtins = [
             ("autoindent.lua", AUTOINDENT),
             ("quickcomment.lua", QUICKCOMMENT),
             ("pairs.lua", PAIRS),
         ];
-        for (name, code) in &builtins {
+        for (name, code) in builtins {
             if Self::load_bi(name, user_provided_config, lua) {
-                lua.load(*code).exec()?;
+                lua.load(code).exec()?;
             }
         }
 
@@ -234,12 +234,8 @@ impl Config {
 
     /// Read the user-provided config
     pub fn get_user_provided_config(path: &str) -> Option<String> {
-        if let Ok(path) = shellexpand::full(&path) {
-            if let Ok(config) = std::fs::read_to_string(path.to_string()) {
-                return Some(config);
-            }
-        }
-        None
+        let path = shellexpand::full(path).ok()?;
+        std::fs::read_to_string(path.as_ref()).ok()
     }
 
     /// Decide whether to load a built-in plugin

@@ -194,10 +194,7 @@ impl Default for HelpMessage {
 impl HelpMessage {
     /// Take the configuration information and render the help message
     pub fn render(&self, lua: &Lua) -> Vec<(bool, String)> {
-        let mut message = self.format.clone();
-        //result = result.replace("{highlight_start}", &highlight).to_string();
-        //result = result.replace("{highlight_end}", &editor_fg).to_string();
-        message = message.replace("{version}", VERSION).to_string();
+        let mut message = self.format.replace("{version}", VERSION);
         // Find functions to call and substitute in
         let mut searcher = Searcher::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}");
         while let Some(m) = searcher.lfind(&message) {

@@ -123,6 +123,13 @@ impl Document {
 }
 
 impl EventMgmt {
+    /// Compare document contents, including snapshots that share a rope root.
+    fn matches_snapshot(&self, index: usize, snapshot: &Snapshot) -> bool {
+        self.history.get(index).is_some_and(|previous| {
+            previous.content.is_instance(&snapshot.content) || previous.content == snapshot.content
+        })
+    }
+
     /// In the event of some changes, redo should be cleared
     pub fn clear_redo(&mut self) {
         if let Some(ptr) = self.ptr {
@@ -134,7 +141,7 @@ impl EventMgmt {
     pub fn commit(&mut self, snapshot: Snapshot) {
         // Only commit when previous snapshot differs
         let ptr = self.ptr.unwrap_or(0);
-        if self.history.get(ptr).map(|s| &s.content) != Some(&snapshot.content) {
+        if !self.matches_snapshot(ptr, &snapshot) {
             self.clear_redo();
             self.history.push(snapshot);
             self.ptr = Some(self.history.len().saturating_sub(1));
@@ -154,48 +161,31 @@ impl EventMgmt {
         if self.force_not_with_disk {
             false
         } else if let Some(disk) = self.on_disk {
-            self.history.get(disk).map(|s| &s.content) == Some(&snapshot.content)
+            self.matches_snapshot(disk, snapshot)
         } else if self.history.is_empty() {
             true
         } else {
-            self.history.first().map(|s| &s.content) == Some(&snapshot.content)
+            self.matches_snapshot(0, snapshot)
         }
     }
 
     /// Get previous snapshot to restore to
     pub fn undo(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
-        // Push cursor back by 1
         self.commit(snapshot);
-        if let Some(ptr) = self.ptr {
-            if ptr != 0 {
-                let new_ptr = ptr.saturating_sub(1);
-                self.ptr = Some(new_ptr);
-                self.history.get(new_ptr).cloned()
-            } else {
-                None
-            }
-        } else {
-            None
-        }
+        let previous = self.ptr?.checked_sub(1)?;
+        self.ptr = Some(previous);
+        self.history.get(previous).cloned()
     }
 
     /// Get snapshot that used to be in place
     pub fn redo(&mut self, snapshot: &Snapshot) -> Option<Snapshot> {
-        if let Some(ptr) = self.ptr {
-            // If the user has edited since the undo, wipe the redo stack
-            if self.history.get(ptr).map(|s| &s.content) != Some(&snapshot.content) {
-                self.clear_redo();
-            }
-            // Perform the redo
-            let new_ptr = if ptr + 1 < self.history.len() {
-                ptr + 1
-            } else {
-                return None;
-            };
-            self.ptr = Some(new_ptr);
-            self.history.get(new_ptr).cloned()
-        } else {
-            None
+        let ptr = self.ptr?;
+        // An edit since the undo discards the redo stack.
+        if !self.matches_snapshot(ptr, snapshot) {
+            self.clear_redo();
         }
+        let next = self.history.get(ptr + 1)?.clone();
+        self.ptr = Some(ptr + 1);
+        Some(next)
     }
 }

@@ -131,6 +131,14 @@ fn searching() {
     let text = st!("there are no links here!");
     assert_eq!(url_grabber.lfind(&text), None);
     assert_eq!(url_grabber.rfind(&text), None);
+    // A match without the final capture group is skipped, including when searching backwards.
+    let mut optional_capture = Searcher::new(r"(a)(b)?");
+    let captured = Match {
+        loc: Loc::at(2, 0),
+        text: st!("b"),
+    };
+    assert_eq!(optional_capture.lfind("你ab a"), Some(captured.clone()));
+    assert_eq!(optional_capture.rfind("你ab a"), Some(captured));
     // Unicode handling
     let mut greeting_finder = Searcher::new("你好");
     let text = st!("Hello is 你好 in Mandarin: 你好");
@@ -408,6 +416,12 @@ fn document_undo_redo() {
     doc.load_to(100);
     assert!(doc.event_mgmt.undo(doc.take_snapshot()).is_none());
     assert!(doc.event_mgmt.with_disk(&doc.take_snapshot()));
+    let mut independent = doc.take_snapshot();
+    independent.content = ropey::Rope::from_str(&independent.content.to_string());
+    assert!(!doc.file.is_instance(&independent.content));
+    assert!(doc.event_mgmt.with_disk(&independent));
+    doc.event_mgmt.commit(independent);
+    assert_eq!(doc.event_mgmt.history.len(), 1);
     doc.event_mgmt.force_not_with_disk = true;
     assert!(!doc.event_mgmt.with_disk(&doc.take_snapshot()));
     doc.event_mgmt.force_not_with_disk = false;

@@ -34,9 +34,12 @@ EXAMPLES:
 
 /// Read from the standard input
 pub fn get_stdin() -> String {
-    io::stdin().lock().lines().fold(String::new(), |acc, line| {
-        acc + &line.unwrap_or_else(|_| String::new()) + "\n"
-    })
+    let mut input = String::new();
+    for line in io::stdin().lock().lines() {
+        input.push_str(&line.unwrap_or_default());
+        input.push('\n');
+    }
+    input
 }
 
 /// Flags for command line interface
@@ -75,9 +78,9 @@ impl CommandLineInterface {
                 stdin: j.contains("--stdin"),
                 config_assist: j.contains("--config-assist"),
             },
-            file_type: j.option_arg::<String, Key>(filetype.clone()),
+            file_type: j.option_arg::<String, Key>(filetype),
             config_path: j
-                .option_arg::<String, Key>(config.clone())
+                .option_arg::<String, Key>(config)
                 .unwrap_or_else(|| "~/.oxrc".to_string()),
             to_open: j.finish().into_iter().filter(|o| o != "--").collect(),
         }

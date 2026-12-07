@@ -57,20 +57,7 @@ pub fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<CEvent> {
             }
         }
 
-        // Attempt to get an event
-        let Some(event) = get_event(&mut ged!(mut &editor)) else {
-            // No event available, back to the beginning
-            continue;
-        };
-
-        // Block certain events from passing through
-        if !matches!(
-            event,
-            CEvent::Key(KeyEvent {
-                kind: KeyEventKind::Release,
-                ..
-            })
-        ) {
+        if let Some(event) = next_input_event(&mut ged!(mut &editor)) {
             return Ok(event);
         }
     }
@@ -79,23 +66,23 @@ pub fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<CEvent> {
 /// Wait for event, but without the task manager (and it hogs editor)
 pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
     loop {
-        // Attempt to get an event
-        let Some(event) = get_event(editor) else {
-            // No event available, back to the beginning
-            continue;
-        };
+        if let Some(event) = next_input_event(editor) {
+            return event;
+        }
+    }
+}
 
-        // Block certain events from passing through
-        if !matches!(
+/// Fetch the next event and discard key releases in both event loops.
+fn next_input_event(editor: &mut Editor) -> Option<CEvent> {
+    get_event(editor).filter(|event| {
+        !matches!(
             event,
             CEvent::Key(KeyEvent {
                 kind: KeyEventKind::Release,
                 ..
             })
-        ) {
-            return event;
-        }
-    }
+        )
+    })
 }
 
 // Find out where to source an event from and source it
@@ -104,12 +91,7 @@ pub fn get_event(editor: &mut Editor) -> Option<CEvent> {
         // Take from macro man
         Some(ev)
     } else if let Ok(true) = poll(Duration::from_millis(50)) {
-        if let Ok(ev) = read() {
-            // Use standard crossterm event
-            Some(ev)
-        } else {
-            None
-        }
+        read().ok()
     } else {
         None
     }

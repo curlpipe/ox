@@ -119,28 +119,20 @@ impl Document {
     /// Load lines in this document up to a specified index.
     /// This must be called before starting to edit the document as
     /// this is the function that actually load and processes the text.
-    pub fn load_to(&mut self, mut to: usize) {
-        // Make sure to doesn't go over the number of lines in the buffer
-        let len_lines = self.file.len_lines();
-        if to >= len_lines {
-            to = len_lines;
+    pub fn load_to(&mut self, to: usize) {
+        let to = to.min(self.file.len_lines());
+        if to <= self.info.loaded_to {
+            return;
         }
-        // Only act if there are lines we haven't loaded yet
-        if to > self.info.loaded_to {
-            // For each line, run through each character and make note of any double width characters
-            for i in self.info.loaded_to..to {
-                let line: String = self.file.line(i).chars().collect();
-                // Add to char maps
-                let (dbl_map, tab_map) = form_map(&line, self.tab_width);
-                self.dbl_map.insert(i, dbl_map);
-                self.tab_map.insert(i, tab_map);
-                // Cache this line
-                self.lines
-                    .push(line.trim_end_matches(['\n', '\r']).to_string());
-            }
-            // Store new loaded point
-            self.info.loaded_to = to;
+        for (index, line) in (self.info.loaded_to..to).zip(self.file.lines_at(self.info.loaded_to)) {
+            let mut line = line.to_string();
+            let (double_width, tabs) = form_map(&line, self.tab_width);
+            self.dbl_map.insert(index, double_width);
+            self.tab_map.insert(index, tabs);
+            line.truncate(line.trim_end_matches(['\n', '\r']).len());
+            self.lines.push(line);
         }
+        self.info.loaded_to = to;
     }
 }
 
@@ -158,16 +150,16 @@ pub fn load_rope_from_reader<T: Read + BufRead>(mut reader: T) -> Rope {
         incomplete_bytes.extend_from_slice(&buffer[..bytes_read]);
 
         // Attempt to decode as much UTF-8 as possible
-        match String::from_utf8(incomplete_bytes.clone()) {
+        match std::str::from_utf8(&incomplete_bytes) {
             Ok(decoded) => {
-                valid_string.push_str(&decoded); // Append valid data
+                valid_string.push_str(decoded); // Append valid data
                 incomplete_bytes.clear(); // Clear incomplete bytes
             }
             Err(err) => {
                 // Handle valid and invalid parts separately
-                let valid_up_to = err.utf8_error().valid_up_to();
+                let valid_up_to = err.valid_up_to();
                 valid_string.push_str(&String::from_utf8_lossy(&incomplete_bytes[..valid_up_to]));
-                incomplete_bytes = incomplete_bytes[valid_up_to..].to_vec(); // Retain invalid/partial
+                incomplete_bytes.drain(..valid_up_to); // Retain invalid/partial bytes
             }
         }
     }
