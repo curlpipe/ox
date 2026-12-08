@@ -97,6 +97,12 @@ pub fn key_to_string(modifiers: KMod, key: KCode) -> String {
         KCode::Delete => "delete".to_string(),
         KCode::Insert => "insert".to_string(),
         KCode::F(num) => format!("f{num}"),
+        KCode::Char(ch @ '\u{1}'..='\u{1a}') if modifiers.contains(KMod::CONTROL) => {
+            // Some terminal input paths report the control byte instead of the letter.
+            char::from_u32(u32::from(ch) + u32::from('a') - 1)
+                .expect("control letter is ASCII")
+                .to_string()
+        }
         KCode::Char(ch) => format!("{}", ch.to_lowercase()),
         KCode::Null => "null".to_string(),
         KCode::Esc => "esc".to_string(),

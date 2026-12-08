@@ -6,9 +6,7 @@ use base64::prelude::*;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{
-        DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
         Event as CEvent, KeyCode as KCode, KeyEvent, KeyEventKind, KeyModifiers as KMod,
-        KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
     },
     execute, queue,
     style::{Attribute, Color, SetAttribute, SetBackgroundColor as Bg, SetForegroundColor as Fg},
@@ -16,6 +14,11 @@ use crossterm::{
         self, Clear, ClearType as ClType, DisableLineWrap, EnableLineWrap, EnterAlternateScreen,
         LeaveAlternateScreen,
     },
+};
+#[cfg(not(windows))]
+use crossterm::event::{
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use kaolinite::utils::{width, Size};
 use mlua::AnyUserData;
@@ -25,6 +28,79 @@ use std::io::{stdout, Stdout, Write};
 use std::sync::LazyLock;
 #[cfg(not(target_os = "windows"))]
 use synoptic::Regex;
+
+#[cfg(windows)]
+mod console_input {
+    use crossterm_winapi::{ConsoleMode, Handle};
+    use std::io;
+    use std::sync::{Mutex, PoisonError};
+    use windows_sys::Win32::System::Console::{
+        CTRL_C_EVENT, ENABLE_ECHO_INPUT, ENABLE_EXTENDED_FLAGS, ENABLE_LINE_INPUT, ENABLE_MOUSE_INPUT,
+        ENABLE_PROCESSED_INPUT, ENABLE_QUICK_EDIT_MODE, ENABLE_VIRTUAL_TERMINAL_INPUT,
+        ENABLE_WINDOW_INPUT, SetConsoleCtrlHandler,
+    };
+
+    static ORIGINAL_MODE: Mutex<Option<u32>> = Mutex::new(None);
+
+    unsafe extern "system" fn handle_interrupt(event: u32) -> i32 {
+        // Raw Ctrl+C keystrokes still go to Copy. An out-of-band Ctrl+C signal
+        // must not terminate the editor and discard unsaved text.
+        i32::from(event == CTRL_C_EVENT)
+    }
+
+    fn set_interrupt_handler(enabled: bool) -> io::Result<()> {
+        // The callback has static lifetime, the Win32 ABI, and touches no shared state.
+        if unsafe { SetConsoleCtrlHandler(Some(handle_interrupt), i32::from(enabled)) } == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// Crossterm reads native input records on Windows. Set raw input and
+    /// mouse capture together, since its mouse command replaces the mode.
+    fn editor_mode(original: u32, mouse: bool) -> u32 {
+        let mut mode = original
+            & !(ENABLE_ECHO_INPUT | ENABLE_LINE_INPUT | ENABLE_PROCESSED_INPUT
+                | ENABLE_VIRTUAL_TERMINAL_INPUT | ENABLE_MOUSE_INPUT);
+        mode |= ENABLE_WINDOW_INPUT;
+        if mouse {
+            // Quick Edit consumes mouse events before they reach Crossterm.
+            mode = (mode & !ENABLE_QUICK_EDIT_MODE) | ENABLE_EXTENDED_FLAGS | ENABLE_MOUSE_INPUT;
+        }
+        mode
+    }
+
+    pub fn enable(mouse: bool) -> io::Result<()> {
+        // Read and set the console buffer Crossterm polls, even if stdin is redirected.
+        let input = ConsoleMode::from(Handle::current_in_handle()?);
+        let mut saved = ORIGINAL_MODE.lock().unwrap_or_else(PoisonError::into_inner);
+        let original = match *saved {
+            Some(mode) => mode,
+            None => input.mode()?,
+        };
+        if saved.is_none() {
+            set_interrupt_handler(true)?;
+        }
+        if let Err(error) = input.set_mode(editor_mode(original, mouse)) {
+            if saved.is_none() {
+                let _ = set_interrupt_handler(false);
+            }
+            return Err(error);
+        }
+        *saved = Some(original);
+        Ok(())
+    }
+
+    pub fn restore() -> io::Result<()> {
+        let mut saved = ORIGINAL_MODE.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(original) = *saved {
+            ConsoleMode::from(Handle::current_in_handle()?).set_mode(original)?;
+            set_interrupt_handler(false)?;
+            *saved = None;
+        }
+        Ok(())
+    }
+}
 
 /// Printing macro
 #[macro_export]
@@ -48,16 +124,7 @@ pub fn size() -> Result<Size> {
 
 /// Fatal Error
 pub fn fatal_error(msg: &str) {
-    // Prevent upset terminal state
-    terminal::disable_raw_mode().unwrap();
-    execute!(
-        stdout(),
-        LeaveAlternateScreen,
-        Show,
-        DisableMouseCapture,
-        DisableBracketedPaste,
-    )
-    .unwrap();
+    restore_terminal();
     // Display the error information
     eprintln!(
         "{}{}[Error]{}{} {msg}",
@@ -67,6 +134,18 @@ pub fn fatal_error(msg: &str) {
         SetAttribute(Attribute::Reset)
     );
     std::process::exit(1);
+}
+
+/// Restore input and screen state even if the terminal is already closing.
+fn restore_terminal() {
+    #[cfg(windows)]
+    let _ = console_input::restore();
+    #[cfg(not(windows))]
+    {
+        let _ = terminal::disable_raw_mode();
+        let _ = execute!(stdout(), DisableMouseCapture, DisableBracketedPaste);
+    }
+    let _ = execute!(stdout(), LeaveAlternateScreen, EnableLineWrap, Show);
 }
 
 /// Shorthand to read key events
@@ -179,15 +258,7 @@ impl Terminal {
     /// Set up the terminal so that it is clean and doesn't affect existing terminal text
     pub fn start(&mut self) -> Result<()> {
         std::panic::set_hook(Box::new(|e| {
-            terminal::disable_raw_mode().unwrap();
-            execute!(
-                stdout(),
-                LeaveAlternateScreen,
-                Show,
-                DisableMouseCapture,
-                DisableBracketedPaste,
-            )
-            .unwrap();
+            restore_terminal();
             eprintln!("{e}");
         }));
         execute!(
@@ -197,11 +268,14 @@ impl Terminal {
             DisableLineWrap,
         )?;
         let cfg = self.config.borrow::<TerminalConfig>().unwrap();
-        if cfg.mouse_enabled {
-            execute!(self.stdout, EnableMouseCapture)?;
-        }
-        terminal::enable_raw_mode()?;
-        if cfg!(not(target_os = "windows")) {
+        #[cfg(windows)]
+        console_input::enable(cfg.mouse_enabled)?;
+        #[cfg(not(windows))]
+        {
+            if cfg.mouse_enabled {
+                execute!(self.stdout, EnableMouseCapture)?;
+            }
+            terminal::enable_raw_mode()?;
             execute!(
                 self.stdout,
                 PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES),
@@ -215,15 +289,17 @@ impl Terminal {
     /// Restore terminal back to state before the editor was started
     pub fn end(&mut self) -> Result<()> {
         self.show_cursor();
-        terminal::disable_raw_mode()?;
+        #[cfg(windows)]
+        console_input::restore()?;
+        #[cfg(not(windows))]
+        {
+            terminal::disable_raw_mode()?;
+            execute!(self.stdout, DisableBracketedPaste)?;
+            if self.config.borrow::<TerminalConfig>().unwrap().mouse_enabled {
+                execute!(self.stdout, DisableMouseCapture)?;
+            }
+        }
         execute!(self.stdout, LeaveAlternateScreen, EnableLineWrap,)?;
-        if cfg!(not(target_os = "windows")) {
-            execute!(self.stdout, DisableBracketedPaste,)?;
-        }
-        let cfg = self.config.borrow::<TerminalConfig>().unwrap();
-        if cfg.mouse_enabled {
-            execute!(self.stdout, DisableMouseCapture)?;
-        }
         self.flush()?;
         Ok(())
     }

@@ -376,6 +376,7 @@ dependencies = [
  "alinio",
  "base64",
  "crossterm",
+ "crossterm_winapi",
  "error_set",
  "jargon-args",
  "kaolinite",
@@ -386,6 +387,7 @@ dependencies = [
  "regex",
  "shellexpand",
  "synoptic",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

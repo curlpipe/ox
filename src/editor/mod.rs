@@ -273,6 +273,9 @@ impl Editor {
     /// save the document to the disk
     pub fn save(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            if doc.file_name.is_none() && !doc.info.read_only {
+                return self.save_as();
+            }
             // Perform the save
             doc.save()?;
             // All done

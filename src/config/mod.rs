@@ -144,6 +144,28 @@ impl Config {
         globals.set("colors", colors.clone())?;
         globals.set("terminal", terminal.clone())?;
         globals.set("document", document.clone())?;
+        #[cfg(windows)]
+        globals.set(
+            "windows_shell",
+            lua.create_function(|_, command: String| {
+                use std::os::windows::process::CommandExt as _;
+
+                // A child attached to the same console can reset its shared input mode.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let output = std::process::Command::new("cmd.exe")
+                    .args(["/D", "/S", "/C"])
+                    .raw_arg(format!("\"{command}\""))
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                Ok(match output {
+                    Ok(output) => (
+                        output.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&output.stdout).into_owned(),
+                    ),
+                    Err(error) => (-1, error.to_string()),
+                })
+            })?,
+        )?;
 
         // Define task list
         let task_manager_clone = Arc::clone(&task_manager);

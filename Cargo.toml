@@ -42,6 +42,10 @@ shellexpand = "3.1.0"
 synoptic = "3.0.0"
 regex = "1.11.1"
 
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+
 # Non-windows dependencies (for terminal)
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 ptyprocess = "0.4.1"

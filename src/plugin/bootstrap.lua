@@ -63,19 +63,25 @@ end
 -- Python interoperability tools
 python_interop = {}
 
+local function capture_output(command)
+    if path_sep == "\\" then
+        local _, output = windows_shell(command)
+        return output
+    end
+    local handle = io.popen(command)
+    local output = handle:read("*a")
+    handle:close()
+    return output
+end
+
 function python_interop:installation()
-    -- Try to capture Python version output using io.popen
-    local python_handle = io.popen("python --version 2>&1")
-    local python_output = python_handle:read("*a")
-    python_handle:close()
+    local python_output = capture_output("python --version 2>&1")
     if python_output:find("Python") then
         return 2
     end
 
     -- If 'python' didn't work, try 'python3'
-    local python3_handle = io.popen("python3 --version 2>&1")
-    local python3_output = python3_handle:read("*a")
-    python3_handle:close()
+    local python3_output = capture_output("python3 --version 2>&1")
     if python3_output:find("Python") then
         return 3
     end
@@ -86,9 +92,7 @@ end
 function python_interop:has_module(module_name)
     -- Use python -c "import <module>"
     local command = "python -c \"import " .. module_name .. "\" 2>&1"
-    local handle = io.popen(command)
-    local result = handle:read("*a")
-    handle:close()
+    local result = capture_output(command)
 
     if result == "" then  -- No output means successful import
         return true
@@ -96,22 +100,21 @@ function python_interop:has_module(module_name)
 
     -- Try with python3 in case 'python' is python 2.x
     command = "python3 -c \"import " .. module_name .. "\" 2>&1"
-    local handle_python3 = io.popen(command)
-    local result_python3 = handle_python3:read("*a")
-    handle_python3:close()
+    local result_python3 = capture_output(command)
 
     return result_python3 == ""
 end
 
 -- Command line interaction
 shell = {
-    is_windows = os.getenv("OS") and os.getenv("OS"):find("Windows") ~= nil,
+    is_windows = path_sep == "\\",
 }
 
 function shell:run(cmd)
     -- Runs a command (silently) and return the exit code
     if self.is_windows then
-        return select(3, os.execute(cmd .. " > NUL 2>&1"))
+        local status = windows_shell(cmd .. " > NUL 2>&1")
+        return status
     else
         return select(3, os.execute(cmd .. " > /dev/null 2>&1"))
     end
@@ -119,11 +122,7 @@ end
 
 function shell:output(cmd)
     -- Runs a command (silently) and returns stdout and stderr together in a single string
-    local command = cmd .. " 2>&1"
-    local handle = io.popen(command)
-    local result = handle:read("*a")
-    handle:close()
-    return result
+    return capture_output(cmd .. " 2>&1")
 end
 
 function shell:spawn(cmd)

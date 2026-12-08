@@ -6,6 +6,10 @@ http = {
 }
 
 local function execute(cmd)
+    if windows_shell then
+        local _, output = windows_shell(cmd)
+        return output
+    end
     local handle = io.popen(cmd)
     local result = handle:read("*a")
     handle:close()
