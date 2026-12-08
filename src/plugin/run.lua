@@ -1,7 +1,10 @@
 -- Code for running and processing plug-ins
 
+-- Dispatch reads an ordered list of listeners for each event from this table.
 global_event_mapping = {}
 
+-- event_mapping holds one function per event while a script is being loaded.
+-- Passing a saved table leaves the current script's bindings in place.
 function merge_event_mapping(mapping)
     for key, f in pairs(mapping or event_mapping) do
         if global_event_mapping[key] ~= nil then
@@ -13,6 +16,8 @@ function merge_event_mapping(mapping)
     if not mapping then event_mapping = {} end
 end
 
+-- Config::read saves the config bindings and then each completed built-in's
+-- bindings here. The last built-in's bindings still live in event_mapping.
 for _, mapping in ipairs(builtin_event_mappings or {}) do
     merge_event_mapping(mapping)
 end

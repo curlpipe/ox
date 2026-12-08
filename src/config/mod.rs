@@ -209,7 +209,7 @@ impl Config {
             lua.load(config).exec()?;
         }
 
-        // Determine whether or not to load built-in plugins
+        // Use the embedded copy only when the plugin is requested and no local copy was found.
         let builtins = [
             ("autoindent.lua", AUTOINDENT),
             ("quickcomment.lua", QUICKCOMMENT),
@@ -220,6 +220,8 @@ impl Config {
         globals.set("builtin_event_mappings", mappings.clone())?;
         for (name, code) in builtins {
             if Self::load_bi(name, user_provided_config, lua) {
+                // Keep the previous bindings so a built-in can bind the same key
+                // without overwriting the config or an earlier built-in.
                 mappings.push(globals.get::<LuaTable>("event_mapping")?)?;
                 globals.set("event_mapping", lua.create_table()?)?;
                 lua.load(code).exec()?;

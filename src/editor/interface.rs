@@ -212,7 +212,7 @@ impl Editor {
         h = h.saturating_sub(1 + self.push_down);
         // Update the cache before rendering
         self.update_render_cache(lua, size);
-        // Update all document's size
+        // Update the sizes of all tabs in each pane, including hidden tabs.
         let line_numbers = config!(self.config, line_numbers);
         let number_padding = line_numbers.enabled.then(|| {
             line_numbers.padding_left + line_numbers.padding_right + 1
@@ -358,7 +358,7 @@ impl Editor {
             let tokens = trim_fit(&tokens, doc.offset.x, w, tab_width);
             let mut x_disp = doc.offset.x;
             let mut x_char = doc.character_idx(&doc.offset);
-            // Run some more calcs
+            // Selection uses display columns, while secondary cursors use character indices.
             let selected_row = self.ptr == ptr
                 && !doc.is_selection_empty()
                 && (selection.0.y..=selection.1.y).contains(&at_line);
@@ -370,6 +370,7 @@ impl Editor {
                 if let Some(fb) = feedback {
                     self.feedback = fb;
                 }
+                // Emit the whole token unless character-level styling is needed.
                 if !selected_row && !has_secondary_cursors {
                     if !text.is_empty() && cache_fg != colour {
                         result += &colour.to_string();
@@ -705,8 +706,10 @@ impl Editor {
         let reset = SetAttribute(Attribute::NoBold);
         let (line, pad) = if let Some(line) = viewport.lines.get(y) {
             let line = line.replace('\r', "");
+            // Replace resets with editor style and exclude escape sequences from the width.
             let mut visible_line = replace_reset(&strip_escape_codes(&line), &editor_bg, &editor_fg);
             let mut w = width(&remove_ansi_codes(&line), 4);
+            // Put the input and cursor on the final row of the focused terminal.
             if viewport.lines.len() - 1 == y && self.ptr == *fc {
                 visible_line += &format!("{editor_fg}{reset}{}", viewport.input);
                 w += width(&viewport.input, 4);
@@ -946,7 +949,7 @@ impl Editor {
         }
     }
 
-    /// Gets a mutable reference to the current document
+    /// Gets a mutable reference to the current document's highlighter.
     pub fn highlighter(&mut self) -> &mut Highlighter {
         &mut self.files.get_mut(self.ptr.clone()).unwrap().highlighter
     }

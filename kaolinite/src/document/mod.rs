@@ -156,6 +156,7 @@ impl Document {
         let mut srch = Searcher::new(regex);
         let y = self.loc().y;
         let start = self.char_ptr + inc;
+        // Check the remaining portion of the current line first.
         let current = self.lines.get(y)?;
         let byte = Searcher::char_to_raw(start, current);
         if start <= current.chars().count()
@@ -173,6 +174,7 @@ impl Document {
                 return Some(found);
             }
         }
+        // Search unprepared lines directly in the rope so a miss leaves the cache alone.
         let first_uncached = first.max(self.lines.len());
         let (index, mut found) = (first_uncached..)
             .zip(self.file.get_lines_at(first_uncached)?)
@@ -278,6 +280,7 @@ impl Document {
     }
 
     /// Calculate the character index from the display index on a certain line
+    /// Call load_to first for rows whose tab and Unicode widths need to be accounted for.
     #[must_use]
     pub fn character_idx(&self, loc: &Loc) -> usize {
         let mut idx = loc.x;
@@ -293,6 +296,7 @@ impl Document {
             // Display index isn't in a tab
             idx.saturating_sub(tabs_behind * self.tab_width.saturating_sub(1))
         };
+        // Keep the start of the line reachable even when it begins with a zero-width character.
         if loc.x == 0 {
             return idx;
         }

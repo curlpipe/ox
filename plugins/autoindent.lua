@@ -78,8 +78,10 @@ function autoindent:set_indent(y, new_indent)
     if y < 1 or not editor.cursor then return end
     local prefix = editor:get_line_at(y):match("^[ \t]*")
     local width = math.max(1, document.tab_width)
+    -- Work in display columns so mixed tabs and spaces can be adjusted together.
     local target = math.max(0, math.floor(new_indent * width + 0.5))
     local current = math.floor(self:get_indent(y) * width + 0.5)
+    -- Adjust the cursor by the number of characters inserted or removed before it.
     local x = editor.cursor.x
     if target > current then
         local extra = target - current
@@ -163,6 +165,7 @@ end
 event_mapping["enter"] = function()
     if editor.cursor ~= nil and editor.cursor.y > 1 then
         local cursor = editor.cursor
+        -- Give the new line the same leading whitespace as the line before it.
         local prefix = editor:get_line_at(cursor.y - 1):match("^[ \t]*")
         if prefix ~= "" then
             editor:insert_at(prefix, 0, cursor.y)

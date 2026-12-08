@@ -74,6 +74,7 @@ impl Document {
         if self.char_ptr == 0 {
             return Status::StartOfLine;
         }
+        // Pass any zero-width characters before moving left one display position.
         while self.char_ptr > 1 && self.width_of(self.loc().y, self.char_ptr - 1) == 0 {
             self.char_ptr -= 1;
         }
@@ -140,6 +141,7 @@ impl Document {
         self.cursor.loc.x += width;
         // Update the character pointer
         self.char_ptr += 1;
+        // Include trailing zero-width characters in the same cursor step.
         while self.char_ptr < length && self.width_of(self.loc().y, self.char_ptr) == 0 {
             self.char_ptr += 1;
         }
@@ -291,6 +293,7 @@ impl Document {
     pub fn select_to_y(&mut self, y: usize) {
         // Bounds checking
         self.cursor.loc.y = y.min(self.len_lines());
+        // Load the destination line before snapping against its text and width maps.
         self.load_to(self.cursor.loc.y + 1);
         // Snap to end of line
         self.fix_dangling_cursor();

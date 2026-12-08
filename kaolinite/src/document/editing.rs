@@ -114,7 +114,9 @@ impl Document {
         Ok(())
     }
 
-    /// Insert a local line ending at the split point.
+    /// Split a line in half, putting the right hand side below on a new line.
+    /// Use the neighbouring line ending as the separator.
+    /// For when the return key is pressed.
     ///
     /// # Errors
     /// Returns an error for a read-only document or an invalid location.
@@ -125,7 +127,8 @@ impl Document {
         Ok(())
     }
 
-    /// Join two lines by removing their separator.
+    /// Remove the separator after the specified line and append the next line's text to it.
+    /// For when backspace is pressed on the start of a line.
     ///
     /// # Errors
     /// Returns an error for a read-only document or when either line is absent.
@@ -196,6 +199,7 @@ impl Document {
             self.move_to_file_char(cursor);
             return;
         }
+        // Keep the original contents available for undo before the first edit.
         if self.event_mgmt.history.is_empty() {
             self.commit();
         }
@@ -203,6 +207,7 @@ impl Document {
         let old_end = self.file.char_to_line(range.end);
         let old_count = self.file.len_lines();
         let prepared = self.info.loaded_to;
+        // A new CRLF at this boundary can change the preceding cached line.
         let previous_cr = range.start > 0 && self.file.char(range.start - 1) == '\r';
         let joins_crlf = previous_cr && self.file.line_to_char(first) == range.start;
         let start = range.start;
@@ -217,6 +222,7 @@ impl Document {
             self.update_eol();
         }
 
+        // Most edits only require refreshing one line's text and width maps.
         if first == old_end && old_count == new_count && !joins_crlf {
             if first < prepared {
                 self.refresh_cached_line(first);
@@ -245,6 +251,7 @@ impl Document {
                     map.map.extend(moved);
                 }
                 self.info.loaded_to = self.lines.len();
+                // Prepare the changed rows before reattaching the cached suffix.
                 self.load_to(new_suffix);
                 self.lines.extend(tail);
                 self.info.loaded_to = self.lines.len();
@@ -258,6 +265,7 @@ impl Document {
             }
         }
 
+        // Go to the requested character position using the refreshed width maps.
         self.move_to_file_char(cursor);
     }
 

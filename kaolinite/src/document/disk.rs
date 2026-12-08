@@ -115,6 +115,7 @@ impl Document {
 
     /// Prepare the line text and character-width caches up to an exclusive index.
     /// This reads from the in-memory rope and retains previously prepared lines.
+    /// Methods that use the display cache require the relevant lines to be prepared.
     pub fn load_to(&mut self, to: usize) {
         if to <= self.info.loaded_to {
             return;
@@ -124,6 +125,7 @@ impl Document {
             return;
         }
         self.lines.reserve(to - self.info.loaded_to);
+        // Cache each display line without its separator and register its width exceptions.
         for (index, line) in (self.info.loaded_to..to).zip(self.file.lines_at(self.info.loaded_to)) {
             let mut line = line
                 .as_str()
@@ -149,7 +151,7 @@ pub fn load_rope_from_reader<T: Read + BufRead>(reader: T) -> Rope {
 /// Stream into the rope without keeping a second copy of the file in a string.
 fn read_rope(mut reader: impl Read, builder: &mut RopeBuilder) -> io::Result<()> {
     let mut buffer = [0; 64 * 1024];
-    let mut carry = 0;
+    let mut carry = 0; // Bytes of a partial UTF-8 sequence retained from the previous read.
     loop {
         let read = loop {
             match reader.read(&mut buffer[carry..]) {
@@ -160,6 +162,7 @@ fn read_rope(mut reader: impl Read, builder: &mut RopeBuilder) -> io::Result<()>
         let count = match read {
             Ok(count) if count > 0 => count,
             result => {
+                // At EOF or on a read error, finish any incomplete character lossily.
                 if carry != 0 {
                     builder.append("\u{FFFD}");
                 }
@@ -167,6 +170,7 @@ fn read_rope(mut reader: impl Read, builder: &mut RopeBuilder) -> io::Result<()>
             }
         };
 
+        // Combine leftover bytes with the current chunk.
         let end = carry + count;
         let mut remaining = &buffer[..end];
         carry = 0;
@@ -177,6 +181,7 @@ fn read_rope(mut reader: impl Read, builder: &mut RopeBuilder) -> io::Result<()>
                     break;
                 }
                 Err(error) => {
+                    // Append valid text before handling the invalid or incomplete sequence.
                     let (valid, rest) = remaining.split_at(error.valid_up_to());
                     builder.append(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
                     if let Some(invalid_len) = error.error_len() {

@@ -34,8 +34,9 @@ the same file when comparing revisions.
 store. The read buffer limits temporary I/O memory. It does not defer reading
 any part of the file.
 
-`Document::load_to` prepares a separate prefix of display lines and their tab
-and wide-character maps. The prefix starts empty after opening a file.
+`Document::load_to` prepares a separate prefix of display lines and their maps
+for tabs, wide characters, and zero-width characters. The prefix starts empty
+after opening a file.
 `DocumentInfo::loaded_to` counts prepared lines. Paging forward extends the
 prefix and paging back reuses it. The prefix stays resident, so jumping to the
 end of a document can prepare every line. Ox also keeps syntax highlighting

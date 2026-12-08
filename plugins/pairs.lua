@@ -78,11 +78,13 @@ for i, str in ipairs(autopairs.pairings) do
             local x, y = editor.cursor.x, editor.cursor.y
             if x == 0 or editor:get_character_at(x - 1, y) ~= start_pair then return end
             local previous = x - 2
+            -- An odd number of backslashes means the quote was escaped.
             while previous >= 0 and editor:get_character_at(previous, y) == "\\" do
                 previous = previous - 1
             end
             if (x - 2 - previous) % 2 == 1 then return end
             if editor:get_character_at(x, y) == end_pair then
+                -- The user typed an existing closer. Keep the cursor past it.
                 editor:remove_at(x, y)
             elseif start_pair ~= "'" or x < 2 or not editor:get_character_at(x - 2, y):match("[%w_]") then
                 editor:insert(end_pair)
@@ -96,6 +98,7 @@ for i, str in ipairs(autopairs.pairings) do
             local x, y = editor.cursor.x, editor.cursor.y
             if x > 0 and editor:get_character_at(x - 1, y) == end_pair
                 and editor:get_character_at(x, y) == end_pair then
+                -- The user typed an existing closer. Keep the cursor past it.
                 editor:remove_at(x, y)
             end
         end

@@ -13,7 +13,7 @@ local function execute(cmd)
 end
 
 function http.get(url)
-    local cmd = 'curl -s -X GET "' .. url .. '"'
+	local cmd = 'curl -s -X GET "' .. url .. '"'
     return execute(cmd)
 end
 

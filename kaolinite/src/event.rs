@@ -181,6 +181,7 @@ impl EventMgmt {
 
     /// Get previous snapshot to restore to
     pub fn undo(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
+        // Commit pending edits before moving back one entry in history.
         self.commit(snapshot);
         let previous = self.ptr?.checked_sub(1)?;
         self.ptr = Some(previous);

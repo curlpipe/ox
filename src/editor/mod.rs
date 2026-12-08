@@ -543,6 +543,8 @@ impl Editor {
 
     /// Handle paste
     pub fn handle_paste(&mut self, text: &str) -> Result<()> {
+        // If we're playing back a macro, use the last text the user copied
+        // (to prevent hard-coded pasting).
         let text = if self.macro_man.playing {
             self.terminal.last_copy.clone()
         } else {
@@ -552,6 +554,7 @@ impl Editor {
             if doc.info.read_only || text.is_empty() {
                 return Ok(());
             }
+            // Group selection removal and pasted text into a single undo step.
             doc.commit();
             doc.remove_selection();
             doc.exe(Event::Insert(doc.char_loc(), text))?;

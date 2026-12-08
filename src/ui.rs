@@ -314,13 +314,14 @@ fn detect_true_color() -> bool {
 /// Converts rgb to the closest xterm equivalent
 pub fn rgb_to_xterm256(r: u8, g: u8, b: u8) -> u8 {
     static PALETTE: LazyLock<[(u8, u8, u8); 256]> = LazyLock::new(parse_xterm_palette);
-    let mut min_distance = u32::MAX;
+    let mut min_distance = i32::MAX;
     let mut closest_index = 0;
     for (index, &(xr, xg, xb)) in (0u8..=255).zip(PALETTE.iter()) {
         let dr = i32::from(r) - i32::from(xr);
         let dg = i32::from(g) - i32::from(xg);
         let db = i32::from(b) - i32::from(xb);
-        let distance = (dr * dr + dg * dg + db * db).unsigned_abs();
+        // Squared Euclidean distance in RGB space preserves the ordering.
+        let distance = dr * dr + dg * dg + db * db;
         if distance < min_distance {
             min_distance = distance;
             closest_index = index;
@@ -408,10 +409,11 @@ pub fn strip_escape_codes(input: &str) -> String {
 
 #[cfg(not(target_os = "windows"))]
 #[allow(clippy::similar_names)]
-/// Replace reset colour ANSI codes with a custom background color.
+/// Replace ANSI color resets with the editor's colors.
 pub fn replace_reset(input: &str, custom_bg: &str, custom_fg: &str) -> String {
     let mut result = input.to_owned();
     if result.contains("\x1b[0m") {
+        // A full reset also clears text attributes.
         let attrs = "\x1b[22m\x1b[23m\x1b[24m\x1b[25m\x1b[27m\x1b[28m\x1b[29m";
         result = result.replace("\x1b[0m", &format!("{custom_bg}{custom_fg}{attrs}"));
     }
