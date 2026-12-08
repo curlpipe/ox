@@ -1,5 +1,5 @@
 --[[
-Auto Indent v0.13
+Auto Indent v0.14
 
 Helps you when programming by guessing where indentation should go
 and then automatically applying these guesses as you program
@@ -9,14 +9,18 @@ autoindent = {}
 
 -- Determine if a line starts with a certain string
 function autoindent:starts(y, starting)
+    if y < 1 then return nil end
+    if starting:match("[%a_]$") then starting = starting .. "%f[^%w_]" end
     local line = editor:get_line_at(y)
     return line:match("^" .. starting)
 end
 
 -- Determine if a line ends with a certain string
 function autoindent:ends(y, ending)
+    if y < 1 then return nil end
+    if ending:match("^[%a_]+$") then ending = "%f[%w_]" .. ending end
     local line = editor:get_line_at(y)
-    return line:match(ending .. "$")
+    return line:match(ending .. "[ \t]*$")
 end
 
 -- Determine if the line causes an indent when return is pressed on the end
@@ -71,57 +75,49 @@ end
 
 -- Set an indent at a certain y index
 function autoindent:set_indent(y, new_indent)
-    -- Handle awkward scenarios
-    if new_indent < 0 then return end
-    -- Find the indent of the line at the moment
-    local line = editor:get_line_at(y)
-    local current = autoindent:get_indent(y)
-    -- Work out how much to change and what to change
-    local indent_change = new_indent - current
-    local tabs = line:match("^\t") ~= nil
-    -- Prepare to form the new line contents
-    local new_line = nil
-    -- Work out if adding or removing
+    if y < 1 or not editor.cursor then return end
+    local prefix = editor:get_line_at(y):match("^[ \t]*")
+    local width = math.max(1, document.tab_width)
+    local target = math.max(0, math.floor(new_indent * width + 0.5))
+    local current = math.floor(self:get_indent(y) * width + 0.5)
     local x = editor.cursor.x
-    if indent_change > 0 then
-        -- Insert indentation
-        if tabs then
-            -- Insert Tabs
-            x = x + indent_change
-            new_line = string.rep("\t", indent_change) .. line
-        else
-            -- Insert Spaces
-            x = x + indent_change * document.tab_width
-            new_line = string.rep(" ", indent_change * document.tab_width) .. line
+    if target > current then
+        local extra = target - current
+        local tabs = prefix:sub(-1) == "\t" or (prefix == "" and document.indentation == "tabs")
+        local addition = tabs and (("\t"):rep(extra // width) .. (" "):rep(extra % width))
+            or (" "):rep(extra)
+        editor:insert_at(addition, #prefix, y)
+        if x >= #prefix then x = x + #addition end
+    elseif target < current then
+        -- Change only the leading whitespace. A partial tab becomes spaces.
+        local kept, columns = 0, 0
+        for i = 1, #prefix do
+            local next_column = columns + (prefix:sub(i, i) == "\t" and width or 1)
+            if next_column > target then break end
+            kept, columns = i, next_column
         end
-    elseif indent_change < 0 then
-        -- Remove indentation
-        if tabs then
-            -- Remove Tabs
-            x = x - -indent_change
-            new_line = line:gsub("\t", "", -indent_change)
+        for _ = kept + 1, #prefix do editor:remove_at(kept, y) end
+        local spaces = target - columns
+        if spaces > 0 then editor:insert_at((" "):rep(spaces), kept, y) end
+        if x >= #prefix then
+            x = x - #prefix + kept + spaces
         else
-            -- Remove Spaces
-            x = x - -indent_change * document.tab_width
-            new_line = line:gsub(string.rep(" ", document.tab_width), "", -indent_change)
+            x = math.min(x, kept + spaces)
         end
     else
         return
     end
-    -- Perform the substitution with the new line
-    editor:insert_line_at(new_line, y)
-    editor:remove_line_at(y + 1)
-    -- Place the cursor at a sensible position
-    if x < 0 then x = 0 end
     editor:move_to(x, y)
     editor:cursor_snap()
 end
 
--- Get how indented a line is at a certain y index
+-- Count both tabs and spaces in the leading whitespace.
 function autoindent:get_indent(y)
     if y == nil then return nil end
-    local line = editor:get_line_at(y)
-    return #(line:match("^\t+") or "") + #(line:match("^ +") or "") / document.tab_width
+    if y < 1 then return 0 end
+    local prefix = editor:get_line_at(y):match("^[ \t]*")
+    local _, tabs = prefix:gsub("\t", "")
+    return tabs + (#prefix - tabs) / math.max(1, document.tab_width)
 end
 
 -- Utilties for when moving lines around
@@ -151,7 +147,10 @@ end
 -- Handle the case where the enter key is pressed between two brackets
 function autoindent:disperse_block()
     local indenting_above = autoindent:causes_indent(editor.cursor.y - 1)
-    local current_dedenting = autoindent:causes_dedent(editor.cursor.y)
+    local opener = editor:get_line_at(editor.cursor.y - 1):match("(%S)[ \t]*$")
+    local closer = editor:get_line_at(editor.cursor.y):match("^[ \t]*(%S)")
+    local expected = opener and ({["{"] = "}", ["["] = "]", ["("] = ")"})[opener]
+    local current_dedenting = expected and expected == closer
     if indenting_above and current_dedenting then
         local starting_indent = autoindent:get_indent(editor.cursor.y - 1)
         local old_cursor = editor.cursor
@@ -162,15 +161,18 @@ function autoindent:disperse_block()
 end
 
 event_mapping["enter"] = function()
-    if editor.cursor ~= nil then
+    if editor.cursor ~= nil and editor.cursor.y > 1 then
+        local cursor = editor.cursor
+        local prefix = editor:get_line_at(cursor.y - 1):match("^[ \t]*")
+        if prefix ~= "" then
+            editor:insert_at(prefix, 0, cursor.y)
+            editor:move_to(cursor.x + #prefix, cursor.y)
+        end
         -- Indent where appropriate
         if autoindent:causes_indent(editor.cursor.y - 1) then
             local new_level = autoindent:get_indent(editor.cursor.y) + 1
             autoindent:set_indent(editor.cursor.y, new_level)
         end
-        -- Give newly created line a boost to match it up relatively with the line before it
-        local added_level = autoindent:get_indent(editor.cursor.y) + autoindent:get_indent(editor.cursor.y - 1)
-        autoindent:set_indent(editor.cursor.y, added_level)
         -- Handle the case where enter is pressed, creating a multi-line block that requires neatening up
         autoindent:disperse_block()
     end
@@ -269,8 +271,8 @@ event_mapping["shift_tab"] = function()
             end
             local cursor_tabs = dedent_amount(cursor.y)
             local select_tabs = dedent_amount(select.y)
-            editor:move_to(cursor.x - cursor_tabs, cursor.y)
-            editor:select_to(select.x - select_tabs, select.y)
+            editor:move_to(math.max(0, cursor.x - cursor_tabs), cursor.y)
+            editor:select_to(math.max(0, select.x - select_tabs), select.y)
         end
         editor:cursor_snap()
     end

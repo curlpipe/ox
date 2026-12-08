@@ -76,7 +76,7 @@ pub fn key_to_string(modifiers: KMod, key: KCode) -> String {
     if modifiers.contains(KMod::ALT) {
         result += "alt_";
     }
-    if modifiers.contains(KMod::SHIFT) {
+    if modifiers.contains(KMod::SHIFT) || key == KCode::BackTab {
         result += "shift_";
     }
     result += &match key {

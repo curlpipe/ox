@@ -141,35 +141,40 @@ function plugin_manager:download_plugin(plugin)
     if resp == "404: Not Found" then
         return "Plug-in not found in repository"
     end
+    if not resp or resp:match("^%s*$") or not load(resp, plugin, "t") then
+        return "Download for " .. plugin .. " did not contain a valid Lua script"
+    end
     -- Find the path to download it to
     local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Create the plug-in directory if it doesn't already exist
     if not dir_exists(plugin_path) then
         local command
-        if package.config.sub(1,1) == '\\' then
-            command = "mkdir " .. plugin_path
+        if path_sep == '\\' then
+            command = 'mkdir "' .. plugin_path .. '"'
         else
-            command = "mkdir -p " .. plugin_path
+            command = "mkdir -p '" .. plugin_path:gsub("'", "'\\''") .. "'"
         end
         if shell:run(command) ~= 0 then
             return "Failed to make directory at " .. plugin_path
         end
     end
     -- Write it to a file
-    file = io.open(path, "w")
+    local file, err = io.open(path, "w")
     if not file then
-        return "Failed to write to " .. path
+        return "Could not open " .. path .. ": " .. err
     end
-    file:write(resp)
-    file:close()
+    local written, write_error = file:write(resp)
+    local closed, close_error = file:close()
+    if not written or not closed then
+        return "Could not write " .. path .. ": " .. (write_error or close_error)
+    end
     return nil
 end
 
 -- Remove a plug-in from the configuration directory
 function plugin_manager:remove_plugin(plugin)
     -- Obtain the path
-    local path = package.config:sub(1,1) == '\\' and home .. "/ox" or home .. "/.config/ox"
-    path = path .. "/" .. plugin .. ".lua"
+    local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Remove the file
     local success, err = os.remove(path)
     if not success then

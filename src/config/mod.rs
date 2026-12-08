@@ -215,8 +215,13 @@ impl Config {
             ("quickcomment.lua", QUICKCOMMENT),
             ("pairs.lua", PAIRS),
         ];
+        let globals = lua.globals();
+        let mappings = lua.create_table()?;
+        globals.set("builtin_event_mappings", mappings.clone())?;
         for (name, code) in builtins {
             if Self::load_bi(name, user_provided_config, lua) {
+                mappings.push(globals.get::<LuaTable>("event_mapping")?)?;
+                globals.set("event_mapping", lua.create_table()?)?;
                 lua.load(code).exec()?;
             }
         }

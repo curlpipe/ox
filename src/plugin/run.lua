@@ -2,16 +2,21 @@
 
 global_event_mapping = {}
 
-function merge_event_mapping()
-    for key, f in pairs(event_mapping) do
+function merge_event_mapping(mapping)
+    for key, f in pairs(mapping or event_mapping) do
         if global_event_mapping[key] ~= nil then
             table.insert(global_event_mapping[key], f)
         else
             global_event_mapping[key] = {f}
         end
     end
-    event_mapping = {}
+    if not mapping then event_mapping = {} end
 end
+
+for _, mapping in ipairs(builtin_event_mappings or {}) do
+    merge_event_mapping(mapping)
+end
+builtin_event_mappings = nil
 
 -- Save each script's bindings before loading the next one so listeners keep their load order.
 for _, path in ipairs(plugins) do
