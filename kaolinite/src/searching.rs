@@ -64,7 +64,7 @@ impl Searcher {
     }
 
     /// Yield each match's final capture group, or the full match for a regex without groups.
-    fn captures<'a>(&self, st: &'a str) -> impl Iterator<Item = regex::Match<'a>> {
+    fn captures<'a>(&self, st: &'a str) -> impl Iterator<Item = regex::Match<'a>> + use<'a, '_> {
         self.re
             .captures_iter(st)
             .filter_map(|capture| capture.get(capture.len().saturating_sub(1)))

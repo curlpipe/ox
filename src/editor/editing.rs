@@ -34,14 +34,12 @@ impl Editor {
                 self.try_doc_mut().unwrap().commit();
             }
             let doc = self.try_doc_mut().unwrap();
-            if let Event::Delete(loc, ref text) = ev
-                && forward_delete
-                && !doc.info.read_only
-            {
-                doc.replace(loc, text, "")?;
-                doc.event_mgmt.last_event = Some(ev);
-            } else {
-                doc.exe(ev)?;
+            match ev {
+                Event::Delete(loc, ref text) if forward_delete && !doc.info.read_only => {
+                    doc.replace(loc, text, "")?;
+                    doc.event_mgmt.last_event = Some(ev);
+                }
+                _ => doc.exe(ev)?,
             }
         }
         Ok(())

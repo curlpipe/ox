@@ -159,12 +159,12 @@ impl Document {
         // Check the remaining portion of the current line first.
         let current = self.lines.get(y)?;
         let byte = Searcher::char_to_raw(start, current);
-        if start <= current.chars().count()
-            && let Some(mut mtch) = srch.lfind(&current[byte..])
-        {
-            mtch.loc.y = y;
-            mtch.loc.x += start;
-            return Some(mtch);
+        if start <= current.chars().count() {
+            if let Some(mut mtch) = srch.lfind(&current[byte..]) {
+                mtch.loc.y = y;
+                mtch.loc.x += start;
+                return Some(mtch);
+            }
         }
 
         let first = y + 1;
@@ -365,18 +365,22 @@ impl Document {
     /// x is the display index.
     #[must_use]
     pub fn is_dbl_width(&self, y: usize, x: usize) -> bool {
-        self.dbl_map.get(y).is_some_and(|line| {
-            line.iter().any(|&(_, character)| x == character)
-        })
+        if let Some(line) = self.dbl_map.get(y) {
+            line.iter().any(|i| x == i.1)
+        } else {
+            false
+        }
     }
 
     /// Determine if a character at a certain location is a tab character.
     /// x is the display index.
     #[must_use]
     pub fn is_tab(&self, y: usize, x: usize) -> bool {
-        self.tab_map.get(y).is_some_and(|line| {
-            line.iter().any(|&(_, character)| x == character)
-        })
+        if let Some(line) = self.tab_map.get(y) {
+            line.iter().any(|i| x == i.1)
+        } else {
+            false
+        }
     }
 
     /// Determine the width of a character at a certain location

@@ -1,6 +1,6 @@
 -- Bootstrap code provides plug-ins and configuration with APIs and other utilities
 home = os.getenv("HOME") or os.getenv("USERPROFILE")
-path_sep = package.config:sub(1, 1)
+path_sep = package.config:sub(1,1)
 
 if path_sep == "\\" then
     plugin_path = home .. "\\ox"
@@ -10,21 +10,24 @@ end
 
 function file_exists(file_path)
     local file = io.open(file_path, "r")
-    if not file then
+    if file then
+        file:close()
+        return true
+    else
         return false
     end
-    file:close()
-    return true
 end
 
 function dir_exists(dir_path)
-    local is_windows = package.config:sub(1, 1) == "\\"
+    -- Check if the directory exists using the appropriate command
+    local is_windows = package.config:sub(1, 1) == '\\'  -- Check if Windows
     local command
     if is_windows then
         command = "if exist \"" .. dir_path .. "\" (exit 0) else (exit 1)"
     else
         command = "if [ -d \"" .. dir_path .. "\" ]; then exit 0; else exit 1; fi"
     end
+    -- Execute the command
     return shell:run(command) == 0
 end
 
@@ -48,11 +51,12 @@ function load_plugin(base)
         local is_autoindent = base:match("autoindent.lua$") ~= nil
         local is_pairs = base:match("pairs.lua$") ~= nil
         local is_quickcomment = base:match("quickcomment.lua$") ~= nil
-        if is_pairs or is_autoindent or is_quickcomment then
-            table.insert(builtins, base)
-        else
+        if not is_pairs and not is_autoindent and not is_quickcomment then
+            -- Issue warning if plug-in is not builtin
             print("[WARNING] Failed to load plugin " .. base)
             plugin_issues = true
+        else
+            table.insert(builtins, base)
         end
     end
     if path ~= nil then

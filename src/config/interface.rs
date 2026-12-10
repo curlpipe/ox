@@ -25,6 +25,23 @@ fn replace_placeholder(template: &mut String, marker: &str, value: &str) {
     }
 }
 
+/// Expand callbacks in template order. Each callback may supply the next marker.
+fn expand_callbacks<A: IntoLuaMulti>(
+    template: &mut String,
+    lua: &Lua,
+    args: impl Fn() -> A,
+) -> LuaRes<()> {
+    while let Some(marker) = PLACEHOLDER.find(template).map(|m| m.as_str()) {
+        let name = &marker[1..marker.len() - 1];
+        let Ok(callback) = lua.globals().get::<LuaFunction>(name) else {
+            break;
+        };
+        let value = callback.call::<LuaString>(args())?;
+        *template = template.replace(marker, value.to_string_lossy().as_str());
+    }
+    Ok(())
+}
+
 /// For storing general configuration related to the terminal functionality
 #[derive(Debug)]
 pub struct Terminal {
@@ -150,18 +167,7 @@ impl GreetingMessage {
         result = result.replace("{highlight_start}", "").to_string();
         result = result.replace("{highlight_end}", "").to_string();
         // Find functions to call and substitute in
-        while let Some(marker) = PLACEHOLDER.find(&result).map(|m| m.as_str()) {
-            let name = &marker[1..marker.len() - 1];
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                if let Ok(r) = func.call::<LuaString>(()) {
-                    result = result.replace(marker, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
+        let _ = expand_callbacks(&mut result, lua, || ());
         (result, highlighted)
     }
 }
@@ -202,18 +208,7 @@ impl HelpMessage {
     pub fn render(&self, lua: &Lua) -> Vec<(bool, String)> {
         let mut message = self.format.replace("{version}", VERSION);
         // Find functions to call and substitute in
-        while let Some(marker) = PLACEHOLDER.find(&message).map(|m| m.as_str()) {
-            let name = &marker[1..marker.len() - 1];
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                if let Ok(r) = func.call::<LuaString>(()) {
-                    message = message.replace(marker, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
+        let _ = expand_callbacks(&mut message, lua, || ());
         let mut highlighted = false;
         let mut result = vec![];
         for line in message.split('\n') {
@@ -269,8 +264,10 @@ impl TabLine {
     pub fn render(&self, lua: &Lua, fc: &FileContainer, fb: &mut Feedback) -> String {
         let path = fc.doc.file_name.as_deref().unwrap_or("[No Name]");
         let file_extension = get_file_ext(path);
+        let file_extension = file_extension.as_deref().unwrap_or("Unknown");
         let absolute_path = LazyCell::new(|| get_absolute_path(path));
         let file_name = get_file_name(path);
+        let file_name = file_name.as_deref().unwrap_or("[No Name]");
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |t| t.icon.as_str());
         let modified = if fc.doc.event_mgmt.with_disk(&fc.doc.take_snapshot()) {
             ""
@@ -278,16 +275,8 @@ impl TabLine {
             "[+]"
         };
         let mut result = self.format.clone();
-        replace_placeholder(
-            &mut result,
-            "{file_extension}",
-            file_extension.as_deref().unwrap_or("Unknown"),
-        );
-        replace_placeholder(
-            &mut result,
-            "{file_name}",
-            file_name.as_deref().unwrap_or("[No Name]"),
-        );
+        replace_placeholder(&mut result, "{file_extension}", file_extension);
+        replace_placeholder(&mut result, "{file_name}", file_name);
         if result.contains("{absolute_path}") {
             result = result.replace(
                 "{absolute_path}",
@@ -298,21 +287,10 @@ impl TabLine {
         replace_placeholder(&mut result, "{modified}", modified);
         replace_placeholder(&mut result, "{icon}", icon);
         // Find functions to call and substitute in
-        while let Some(marker) = PLACEHOLDER.find(&result).map(|m| m.as_str()) {
-            let name = &marker[1..marker.len() - 1];
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                match func.call::<LuaString>(absolute_path.as_deref().unwrap_or("[No Name]")) {
-                    Ok(r) => {
-                        result = result.replace(marker, r.to_string_lossy().as_str());
-                    }
-                    Err(e) => {
-                        *fb = Feedback::Error(format!("Error occured in tab line: {e:?}"));
-                        break;
-                    }
-                }
-            } else {
-                break;
-            }
+        if let Err(e) = expand_callbacks(&mut result, lua, || {
+            absolute_path.as_deref().unwrap_or("[No Name]")
+        }) {
+            *fb = Feedback::Error(format!("Error occured in tab line: {e:?}"));
         }
         result
     }
@@ -392,8 +370,10 @@ impl StatusLine {
         let doc = &fc.doc;
         let path = doc.file_name.as_deref().unwrap_or("[No Name]");
         let file_extension = get_file_ext(path);
+        let file_extension = file_extension.as_deref().unwrap_or("Unknown");
         let absolute_path = LazyCell::new(|| get_absolute_path(path));
         let file_name = get_file_name(path);
+        let file_name = file_name.as_deref().unwrap_or("[No Name]");
         let file_type = fc.file_type.as_ref().map_or("Unknown", |ft| ft.name.as_str());
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |ft| ft.icon.as_str());
         let modified = if doc.event_mgmt.with_disk(&doc.take_snapshot()) {
@@ -407,16 +387,8 @@ impl StatusLine {
 
         for part in &self.parts {
             let mut part = part.clone();
-            replace_placeholder(
-                &mut part,
-                "{file_name}",
-                file_name.as_deref().unwrap_or("[No Name]"),
-            );
-            replace_placeholder(
-                &mut part,
-                "{file_extension}",
-                file_extension.as_deref().unwrap_or("Unknown"),
-            );
+            replace_placeholder(&mut part, "{file_name}", file_name);
+            replace_placeholder(&mut part, "{file_extension}", file_extension);
             replace_placeholder(&mut part, "{icon}", icon);
             replace_placeholder(&mut part, "{path}", path);
             if part.contains("{absolute_path}") {
@@ -431,15 +403,9 @@ impl StatusLine {
             replace_placeholder(&mut part, "{cursor_x}", &cursor_x);
             replace_placeholder(&mut part, "{line_count}", &line_count);
             // Find functions to call and substitute in
-            while let Some(marker) = PLACEHOLDER.find(&part).map(|m| m.as_str()) {
-                let name = &marker[1..marker.len() - 1];
-                if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                    let r = func.call::<LuaString>(absolute_path.as_deref().unwrap_or("[No Name]"))?;
-                    part = part.replace(marker, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
-            }
+            expand_callbacks(&mut part, lua, || {
+                absolute_path.as_deref().unwrap_or("[No Name]")
+            })?;
             result.push(part);
         }
         let status: Vec<&str> = result.iter().map(String::as_str).collect();

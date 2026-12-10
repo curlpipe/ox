@@ -115,8 +115,8 @@ impl Document {
     }
 
     /// Split a line in half, putting the right hand side below on a new line.
-    /// Use the neighbouring line ending as the separator.
     /// For when the return key is pressed.
+    /// Use the neighbouring line ending as the separator.
     ///
     /// # Errors
     /// Returns an error for a read-only document or an invalid location.
@@ -265,7 +265,6 @@ impl Document {
             }
         }
 
-        // Go to the requested character position using the refreshed width maps.
         self.move_to_file_char(cursor);
     }
 

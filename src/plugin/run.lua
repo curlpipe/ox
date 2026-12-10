@@ -1,6 +1,5 @@
 -- Code for running and processing plug-ins
 
--- Dispatch reads an ordered list of listeners for each event from this table.
 global_event_mapping = {}
 
 -- event_mapping holds one function per event while a script is being loaded.
