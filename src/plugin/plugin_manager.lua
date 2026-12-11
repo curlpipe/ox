@@ -2,10 +2,10 @@
 
 plugin_manager = {}
 
--- Recognise both quoting styles for load_plugin calls at the start of a line.
+-- Recognise both quoting styles for load_plugin calls, including indented calls.
 local function loads_plugin(line, plugin)
-    local double_quoted = '^load_plugin%("' .. plugin .. '.lua"%)'
-    local single_quoted = "^load_plugin%('" .. plugin .. ".lua'%)"
+    local double_quoted = '^%s*load_plugin%("' .. plugin .. '.lua"%)'
+    local single_quoted = "^%s*load_plugin%('" .. plugin .. ".lua'%)"
     return line:match(double_quoted) or line:match(single_quoted)
 end
 

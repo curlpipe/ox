@@ -122,6 +122,7 @@ impl LuaUserData for Editor {
             // Rebuild the listeners and restore the manager command after config resets commands.
             let result = lua.load(PLUGIN_RUN).exec();
             crate::handle_lua_error("plugins", result, &mut editor.feedback);
+            editor.load_file_types(lua);
             lua.load(PLUGIN_MANAGER).exec()?;
             Ok(())
         });
@@ -137,6 +138,7 @@ impl LuaUserData for Editor {
             }
             // Run plug-ins
             let _ = lua.load(PLUGIN_RUN).exec();
+            editor.load_file_types(lua);
             // Attach plugin manager
             let _ = lua.load(PLUGIN_MANAGER).exec();
             Ok(())

@@ -24,7 +24,7 @@ use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
 use kaolinite::{Document, Loc};
 use mlua::Error::{RuntimeError, SyntaxError};
-use mlua::{AnyUserData, FromLua, Lua, Value};
+use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
 use std::result::Result as RResult;
 use ui::{fatal_error, Feedback};
@@ -111,17 +111,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     }
 
     // Load in the file types
-    let file_types = lua
-        .globals()
-        .get("file_types")
-        .unwrap_or(Value::Nil);
-    let file_types = FileTypes::from_lua(file_types, &lua).unwrap_or_default();
-    ged!(mut &editor)
-        .config
-        .document
-        .borrow_mut::<config::Document>()
-        .unwrap()
-        .file_types = file_types;
+    ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
     for (c, file) in cli.to_open.iter().enumerate() {

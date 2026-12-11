@@ -15,6 +15,7 @@ use kaolinite::utils::{file_or_dir, get_cwd, get_parent, list_dir, width, width_
 use mlua::Lua;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::path::Path;
 use synoptic::{trim_fit, Highlighter, TokOpt};
 
 use super::Editor;
@@ -867,14 +868,14 @@ impl Editor {
                     }
                     // Go up a directory
                     (KMod::NONE, KCode::Left) => {
-                        // Find the /
-                        let dir_no_sep = input
-                            .chars()
-                            .take(input.chars().count().saturating_sub(1))
-                            .collect::<String>();
-                        if let Some(parent_cut) = dir_no_sep.rfind('/') {
-                            input = input.chars().take(parent_cut + 1).collect();
-                            offset = 0;
+                        if let Some(parent) = Path::new(&input).parent().and_then(Path::to_str) {
+                            if !parent.is_empty() {
+                                input = parent.to_string();
+                                if !input.ends_with(std::path::is_separator) {
+                                    input.push(std::path::MAIN_SEPARATOR);
+                                }
+                                offset = 0;
+                            }
                         }
                     }
                     // Cycle through suggestions

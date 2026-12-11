@@ -9,7 +9,7 @@ use crossterm::event::{
 use kaolinite::event::{Error as KError, Event};
 use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
 use kaolinite::{Document, Loc};
-use mlua::{Error as LuaError, Lua};
+use mlua::{Error as LuaError, FromLua, Lua, Value};
 use std::env;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -451,6 +451,16 @@ impl Editor {
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
         let source = Config::get_user_provided_config(path);
         self.apply_config(path, source.as_deref(), lua)
+    }
+
+    /// Refresh the file types after the config and plugins have run.
+    pub fn load_file_types(&mut self, lua: &Lua) {
+        let file_types = lua.globals().get("file_types").unwrap_or(Value::Nil);
+        self.config
+            .document
+            .borrow_mut::<config::Document>()
+            .unwrap()
+            .file_types = FileTypes::from_lua(file_types, lua).unwrap_or_default();
     }
 
     /// Apply a configuration that startup has already read from disk.
