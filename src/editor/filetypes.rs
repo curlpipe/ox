@@ -25,10 +25,11 @@ impl From<String> for Modeline {
 
 impl Modeline {
     fn matches(&self, line: &str) -> bool {
-        self.regex
-            .get_or_init(|| Regex::new(&format!("^{}\\s*$", self.pattern)).ok())
-            .as_ref()
-            .is_some_and(|regex| regex.is_match(line))
+        let regex = self.regex.get_or_init(|| Regex::new(&format!("^{}\\s*$", self.pattern)).ok());
+        match regex {
+            Some(regex) => regex.is_match(line),
+            None => false,
+        }
     }
 }
 
@@ -44,24 +45,46 @@ impl FileTypes {
         if self.types.is_empty() {
             return None;
         }
+        // First we check the modeline, and return if present
+        if let Some(file_type) = self.identify_by_modeline(doc) {
+            return Some(file_type);
+        }
+        // If not, we check the file name and extension
+        let path = doc.file_name.as_deref()?;
+        self.identify_from_path(path)
+    }
+
+    fn identify_by_modeline(&self, doc: &mut Document) -> Option<FileType> {
         doc.load_to(1);
-        let path = doc.file_name.as_deref().unwrap_or_default();
-        let extension = Path::new(path).extension().and_then(|ext| ext.to_str());
-        let file_name = get_file_name(path).unwrap_or_default();
-        let first_line = doc.lines.first().map(String::as_str).unwrap_or_default();
-        self.types
-            .iter()
-            .find(|t| t.fits(extension.unwrap_or_default(), &file_name, first_line))
-            .cloned()
+        let first_line = doc.lines.first()?;
+        for file_type in &self.types {
+            for modeline in &file_type.modelines {
+                if modeline.matches(first_line) {
+                    return Some(file_type.clone());
+                }
+            }
+        }
+        None
     }
 
     pub fn identify_from_path(&self, path: &str) -> Option<FileType> {
-        let extension = Path::new(path).extension()?.to_str().unwrap_or_default();
-        let file_name = get_file_name(path).unwrap_or_default();
-        self.types
-            .iter()
-            .find(|t| t.fits(extension, &file_name, ""))
-            .cloned()
+        if let Some(file_name) = get_file_name(path) {
+            for file_type in &self.types {
+                if file_type.files.contains(&file_name) {
+                    return Some(file_type.clone());
+                }
+            }
+        }
+
+        let extension = Path::new(path).extension()?.to_str()?;
+        for file_type in &self.types {
+            for known_extension in &file_type.extensions {
+                if known_extension == extension {
+                    return Some(file_type.clone());
+                }
+            }
+        }
+        None
     }
 
     pub fn get_name(&self, name: &str) -> Option<FileType> {
@@ -100,13 +123,6 @@ impl Default for FileType {
 }
 
 impl FileType {
-    /// Determine whether a file fits with this file type
-    pub fn fits(&self, extension: &str, file_name: &str, first_line: &str) -> bool {
-        self.extensions.iter().any(|ext| ext == extension)
-            || self.files.iter().any(|name| name == file_name)
-            || self.modelines.iter().any(|modeline| modeline.matches(first_line))
-    }
-
     /// Identify the correct highlighter to use
     pub fn get_highlighter(&self, config: &Config, tab_width: usize) -> Highlighter {
         if let Some(highlighter) = config!(config, syntax).user_rules.get(&self.name) {

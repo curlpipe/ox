@@ -64,13 +64,13 @@ impl Editor {
                     (KMod::NONE, KCode::Backspace) => {
                         target.pop();
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target);
+                        self.next_match(&target, 1);
                     }
                     // Add to the input string if the user presses a character
                     (KMod::NONE | KMod::SHIFT, KCode::Char(c)) => {
                         target.push(c);
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target);
+                        self.next_match(&target, 1);
                     }
                     _ => (),
                 }
@@ -120,7 +120,7 @@ impl Editor {
                     // On left key, move to the previous match in the document
                     (KMod::NONE, KCode::Left) => std::mem::drop(self.prev_match(&target)),
                     // On right key, move to the next match in the document
-                    (KMod::NONE, KCode::Right) => std::mem::drop(self.next_match(&target)),
+                    (KMod::NONE, KCode::Right) => std::mem::drop(self.next_match(&target, 1)),
                     _ => (),
                 }
             }
@@ -130,14 +130,14 @@ impl Editor {
         Ok(())
     }
 
-    /// Move to the next match
-    pub fn next_match(&mut self, target: &str) -> Option<String> {
+    /// Move to the next match, starting `skip` characters after the cursor.
+    pub fn next_match(&mut self, target: &str, skip: usize) -> Option<String> {
         if target.is_empty() {
             return None;
         }
 
         if let Some(doc) = self.try_doc_mut() {
-            let mtch = doc.next_match(target, 1)?;
+            let mtch = doc.next_match(target, skip)?;
             // Select match
             doc.cancel_selection();
             let mut move_to = mtch.loc;
@@ -194,8 +194,8 @@ impl Editor {
         let Size { w, h } = size()?;
         // Jump to match
         let mut mtch;
-        if let Some(m) = self.next_match(&target) {
-            // Automatically move to next match, keeping note of what that match is
+        // Include a match at the cursor when opening the replace menu.
+        if let Some(m) = self.next_match(&target, 0) {
             mtch = m;
         } else if let Some(m) = self.prev_match(&target) {
             // Automatically move to previous match, keeping not of what that match is
@@ -239,7 +239,7 @@ impl Editor {
                     // On right key, move to the previous match, keeping note of what that match is
                     (KMod::NONE, KCode::Left) => mtch = self.prev_match(&target).unwrap_or(mtch),
                     // On left key, move to the next match, keeping note of what that match is
-                    (KMod::NONE, KCode::Right) => mtch = self.next_match(&target).unwrap_or(mtch),
+                    (KMod::NONE, KCode::Right) => mtch = self.next_match(&target, 1).unwrap_or(mtch),
                     // On return key, perform replacement
                     (KMod::NONE, KCode::Enter) => self.do_replace(&into, &mtch)?,
                     // On tab key, replace all instances within the document

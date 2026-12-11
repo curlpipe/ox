@@ -391,6 +391,8 @@ impl FromLua for FileTypes {
                 Ok(())
             })?;
         }
+        // Lua table iteration is unordered. Break ties within a match category by type name.
+        result.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(Self { types: result })
     }
 }

@@ -751,7 +751,7 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("move_next_match", |_, editor, query: String| {
-            editor.next_match(&query);
+            editor.next_match(&query, 1);
             if let Some(doc) = editor.try_doc_mut() {
                 doc.cancel_selection();
             }
