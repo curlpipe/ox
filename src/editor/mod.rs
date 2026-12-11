@@ -6,10 +6,10 @@ use crate::ui::{size, Feedback, Terminal};
 use crossterm::event::{
     Event as CEvent, KeyCode as KCode, KeyModifiers as KMod, MouseEvent, MouseEventKind,
 };
-use kaolinite::event::Error as KError;
+use kaolinite::event::{Error as KError, Event};
 use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
 use kaolinite::{Document, Loc};
-use mlua::{Error as LuaError, Lua};
+use mlua::{Error as LuaError, FromLua, Lua, Value};
 use std::env;
 use std::io::ErrorKind;
 use std::path::Path;
@@ -62,8 +62,6 @@ pub struct Editor {
     pub config_path: String,
     /// Flag to determine whether or not the editor is under control by a plug-in
     pub plugin_active: bool,
-    /// Flag to determine whether or not the editor is pasting
-    pub pasting: bool,
     /// Stores the last click the user made (in order to detect double-click)
     pub last_click: Option<(Instant, MouseEvent)>,
     /// Stores whether or not we're in a double click
@@ -98,7 +96,6 @@ impl Editor {
             push_down: 1,
             config_path: "~/.oxrc".to_string(),
             plugin_active: false,
-            pasting: false,
             last_click: None,
             alt_click_state: None,
             macro_man: MacroMan::default(),
@@ -207,14 +204,14 @@ impl Editor {
         let mut doc = Document::open(size, file_name)?;
         // Collect various data from the document
         let tab_width = config!(self.config, document).tab_width;
-        let file_type = config!(self.config, document).file_types.identify(&mut doc);
-        // Set up the document
         doc.set_tab_width(tab_width);
         doc.load_to(size.h);
+        let file_type = config!(self.config, document).file_types.identify(&mut doc);
         // Update in the syntax highlighter
-        let mut highlighter = file_type.as_ref().map_or(Highlighter::new(tab_width), |t| {
-            t.get_highlighter(&self.config, tab_width)
-        });
+        let mut highlighter = file_type.as_ref().map_or_else(
+            || Highlighter::new(tab_width),
+            |t| t.get_highlighter(&self.config, tab_width),
+        );
         highlighter.run(&doc.lines);
         // Add in the file
         let file = FileContainer {
@@ -276,6 +273,9 @@ impl Editor {
     /// save the document to the disk
     pub fn save(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            if doc.file_name.is_none() && !doc.info.read_only {
+                return self.save_as();
+            }
             // Perform the save
             doc.save()?;
             // All done
@@ -288,14 +288,26 @@ impl Editor {
     pub fn save_as(&mut self) -> Result<()> {
         if self.try_doc().is_some() {
             let file_name = self.prompt("Save as")?;
-            self.try_doc_mut().unwrap().save_as(&file_name)?;
-            // If this file is currently unnamed, give it a name, syntax highlighting and a type
-            if self.try_doc().unwrap().file_name.is_none() {
+            let doc = self.try_doc().unwrap();
+            let unnamed = doc.file_name.is_none();
+            doc.save_new(&file_name)?;
+            let switch = if unnamed {
+                true
+            } else {
+                match self.prompt("File saved. Continue editing the new file? [y/N]") {
+                    Ok(answer) => answer.trim().eq_ignore_ascii_case("y")
+                        || answer.trim().eq_ignore_ascii_case("yes"),
+                    Err(OxError::Cancelled) => false,
+                    Err(err) => return Err(err),
+                }
+            };
+            if switch {
+                let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
                 let tab_width = config!(self.config, document).tab_width;
                 if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
                     let file = files.get_mut(*ptr).unwrap();
                     // Set the file name
-                    file.doc.file_name = Some(file_name.clone());
+                    file.doc.file_name = Some(path);
                     // Update the file type
                     file.file_type = config!(self.config, document)
                         .file_types
@@ -313,6 +325,7 @@ impl Editor {
                     file.doc.event_mgmt.force_not_with_disk = false;
                     file.doc.event_mgmt.disk_write(&file.doc.take_snapshot());
                 }
+                self.update_cwd();
             }
             // Commit events to event manager (for undo / redo)
             self.try_doc_mut().unwrap().commit();
@@ -324,14 +337,18 @@ impl Editor {
 
     /// Save all the open documents to the disk
     pub fn save_all(&mut self) -> Result<()> {
-        if let Some((files, _)) = self.files.get_atom_mut(self.ptr.clone()) {
-            for file in files {
-                file.doc.save()?;
-                // Commit events to event manager (for undo / redo)
-                file.doc.commit();
+        let mut first_error = None;
+        self.files.for_each_file_mut(&mut |file| {
+            if !file.doc.info.read_only {
+                if let Err(err) = file.doc.save() {
+                    first_error.get_or_insert(err);
+                }
             }
+        });
+        if let Some(err) = first_error {
+            return Err(err.into());
         }
-        self.feedback = Feedback::Info("Saved all documents".to_string());
+        self.feedback = Feedback::Info("Saved documents".to_string());
         Ok(())
     }
 
@@ -425,15 +442,31 @@ impl Editor {
         &mut self.files.get_atom_mut(self.ptr.clone()).unwrap().0[idx].doc
     }
 
-    /// Gets the number of documents currently open
-    pub fn doc_len(&mut self) -> usize {
-        self.files.get_atom(self.ptr.clone()).unwrap().0.len()
-    }
-
     /// Load the configuration values
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
+        let source = Config::get_user_provided_config(path);
+        self.apply_config(path, source.as_deref(), lua)
+    }
+
+    /// Refresh the file types after the config and plugins have run.
+    pub fn load_file_types(&mut self, lua: &Lua) {
+        let file_types = lua.globals().get("file_types").unwrap_or(Value::Nil);
+        self.config
+            .document
+            .borrow_mut::<config::Document>()
+            .unwrap()
+            .file_types = FileTypes::from_lua(file_types, lua).unwrap_or_default();
+    }
+
+    /// Apply a configuration that startup has already read from disk.
+    pub fn apply_config(
+        &mut self,
+        path: &str,
+        source: Option<&str>,
+        lua: &Lua,
+    ) -> Option<LuaError> {
         self.config_path = path.to_string();
-        let result = Config::read(path, lua);
+        let result = Config::read(source, lua);
         // Display any warnings if the user configuration couldn't be found
         match result {
             Ok(()) => (),
@@ -454,8 +487,6 @@ impl Editor {
 
     /// Handle event
     pub fn handle_event(&mut self, lua: &Lua, event: CEvent) -> Result<()> {
-        // Register this event for macro purposes
-        self.macro_man.register(event.clone());
         // Determine if a rerender is needed
         self.needs_rerender = match event {
             CEvent::Mouse(event) => event.kind != MouseEventKind::Moved,
@@ -535,26 +566,23 @@ impl Editor {
 
     /// Handle paste
     pub fn handle_paste(&mut self, text: &str) -> Result<()> {
-        // Take the text and ensure there are no nasty surprises when it comes to newlines
-        let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        if self.try_doc().is_some() {
-            // If we're playing back a macro, use the last text the user copied
-            // (to prevent hard-coded pasting)
-            let text = if self.macro_man.playing {
-                self.terminal.last_copy.to_string()
-            } else {
-                text.to_string()
-            };
-            // Save state before paste
-            self.try_doc_mut().unwrap().commit();
-            // Apply paste
-            self.pasting = true;
-            for ch in text.chars() {
-                self.character(ch)?;
+        // If we're playing back a macro, use the last text the user copied
+        // (to prevent hard-coded pasting).
+        let text = if self.macro_man.playing {
+            self.terminal.last_copy.clone()
+        } else {
+            text.to_owned()
+        };
+        if let Some(doc) = self.try_doc_mut() {
+            if doc.info.read_only || text.is_empty() {
+                return Ok(());
             }
-            self.pasting = false;
-            // Save state after paste
-            self.try_doc_mut().unwrap().commit();
+            // Group selection removal and pasted text into a single undo step.
+            doc.commit();
+            doc.remove_selection();
+            doc.exe(Event::Insert(doc.char_loc(), text))?;
+            doc.commit();
+            self.reload_highlight();
         }
         Ok(())
     }

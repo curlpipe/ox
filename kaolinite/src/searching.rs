@@ -24,78 +24,58 @@ impl Searcher {
 
     /// Find the next match, starting from the left hand side of the string
     pub fn lfind(&mut self, st: &str) -> Option<Match> {
-        for cap in self.re.captures_iter(st) {
-            if let Some(c) = cap.get(cap.len().saturating_sub(1)) {
-                let x = Self::raw_to_char(c.start(), st);
-                return Some(Match {
-                    loc: Loc::at(x, 0),
-                    text: c.as_str().to_string(),
-                });
-            }
-        }
-        None
+        let found = if self.re.captures_len() == 1 {
+            self.re.find(st)
+        } else {
+            self.captures(st).next()
+        }?;
+        Some(Self::character_match(found, st))
     }
 
     /// Find the next match, starting from the right hand side of the string
     pub fn rfind(&mut self, st: &str) -> Option<Match> {
-        let mut caps: Vec<_> = self.re.captures_iter(st).collect();
-        caps.reverse();
-        for cap in caps {
-            if let Some(c) = cap.get(cap.len().saturating_sub(1)) {
-                let x = Self::raw_to_char(c.start(), st);
-                return Some(Match {
-                    loc: Loc::at(x, 0),
-                    text: c.as_str().to_string(),
-                });
-            }
-        }
-        None
+        self.captures(st)
+            .last()
+            .map(|capture| Self::character_match(capture, st))
     }
 
     /// Finds all the matches to the left
     pub fn lfinds(&mut self, st: &str) -> Vec<Match> {
-        let mut result = vec![];
-        for cap in self.re.captures_iter(st) {
-            if let Some(c) = cap.get(cap.len().saturating_sub(1)) {
-                let x = Self::raw_to_char(c.start(), st);
-                result.push(Match {
-                    loc: Loc::at(x, 0),
-                    text: c.as_str().to_string(),
-                });
-            }
-        }
-        result
+        self.captures(st)
+            .map(|capture| Self::character_match(capture, st))
+            .collect()
     }
 
     /// Finds all the matches to the left from a certain point onwards
     pub fn lfinds_raw(&mut self, st: &str) -> Vec<Match> {
-        let mut result = vec![];
-        for cap in self.re.captures_iter(st) {
-            if let Some(c) = cap.get(cap.len().saturating_sub(1)) {
-                result.push(Match {
-                    loc: Loc::at(c.start(), 0),
-                    text: c.as_str().to_string(),
-                });
-            }
-        }
-        result
+        self.captures(st)
+            .map(|capture| Match {
+                loc: Loc::at(capture.start(), 0),
+                text: capture.as_str().to_string(),
+            })
+            .collect()
     }
 
     /// Finds all the matches to the right
     pub fn rfinds(&mut self, st: &str) -> Vec<Match> {
-        let mut result = vec![];
-        let mut caps: Vec<_> = self.re.captures_iter(st).collect();
-        caps.reverse();
-        for cap in caps {
-            if let Some(c) = cap.get(cap.len().saturating_sub(1)) {
-                let x = Self::raw_to_char(c.start(), st);
-                result.push(Match {
-                    loc: Loc::at(x, 0),
-                    text: c.as_str().to_string(),
-                });
-            }
+        let mut matches = self.lfinds(st);
+        matches.reverse();
+        matches
+    }
+
+    /// Yield each match's final capture group, or the full match for a regex without groups.
+    fn captures<'a>(&self, st: &'a str) -> impl Iterator<Item = regex::Match<'a>> + use<'a, '_> {
+        self.re
+            .captures_iter(st)
+            .filter_map(|capture| capture.get(capture.len().saturating_sub(1)))
+    }
+
+    /// Convert the capture's byte offset into a document character offset.
+    fn character_match(capture: regex::Match<'_>, st: &str) -> Match {
+        Match {
+            loc: Loc::at(Self::raw_to_char(capture.start(), st), 0),
+            text: capture.as_str().to_string(),
         }
-        result
     }
 
     /// Converts a raw index into a character index, so that matches are in character indices
@@ -109,7 +89,7 @@ impl Searcher {
         st.chars().count()
     }
 
-    /// Converts a raw index into a character index, so that matches are in character indices
+    /// Converts a character index into a byte offset.
     #[must_use]
     pub fn char_to_raw(x: usize, st: &str) -> usize {
         st.char_indices().nth(x).map_or(st.len(), |(byte, _)| byte)

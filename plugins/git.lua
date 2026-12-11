@@ -1,5 +1,5 @@
 --[[
-Git v0.5
+Git v0.6
 
 A plug-in for git integration that provides features to: 
  - Choose which files to add to a commit
@@ -24,15 +24,21 @@ end
 
 function git:repo_path()
     local repo_path_output = shell:output("git rev-parse --show-toplevel")
+    if repo_path_output == "" or repo_path_output:match("^fatal:") then return nil end
     return repo_path_output:gsub("[\r\n]+", "")
 end
 
 function git:refresh_status()
-    local duration_since_update = os.time(os.date("*t")) - os.time(self.last_update)
+    local duration_since_update = self.last_update and os.difftime(os.time(), self.last_update)
     -- Only do a refresh every 10 seconds maximum
-    if self.last_update == nil or duration_since_update > 10 then
-        self.branch = shell:output("git rev-parse --abbrev-ref HEAD")
+    if not duration_since_update or duration_since_update > 10 then
+        self.last_update = os.time()
         local repo_path = self:repo_path()
+        if not repo_path then
+            self.branch, self.status = "", {}
+            return
+        end
+        self.branch = shell:output("git rev-parse --abbrev-ref HEAD")
         local status_output = shell:output("git status --porcelain")
         local status = {}
         for line in status_output:gmatch("[^\r\n]+") do
@@ -56,7 +62,6 @@ function git:refresh_status()
             end
         end
         self.status = status
-        self.last_update = os.date("*t")
     end
 end
 
@@ -139,6 +144,9 @@ commands["git"] = function(args)
         editor:display_error("Git: git installation not found")
     else
         local repo_path = git:repo_path()
+        if not repo_path then
+            return editor:display_error("Git: the current directory is not in a repository")
+        end
         if args[1] == "commit" then
             local message = editor:prompt("Message")
             editor:display_info("Committing with message: " .. message)

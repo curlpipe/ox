@@ -53,14 +53,16 @@ impl Editor {
                         let (tabs, _, offset) =
                             self.get_tab_parts(&idx, lua, cols.end.saturating_sub(cols.start));
                         // Try to work out which tab we clicked on
-                        let mut c = u16::try_from(clicked.x).unwrap_or(u16::MAX) + 2;
+                        let separator_width = usize::from(config!(self.config, tab_line).separators);
+                        let tab_width = config!(self.config, document).tab_width;
+                        let mut c = clicked.x;
                         for (i, header) in tabs.iter().enumerate() {
-                            let header_len = width(header, 4) + 1;
-                            c = c.saturating_sub(u16::try_from(header_len).unwrap_or(u16::MAX));
-                            if c == 0 {
+                            let header_len = width(header, tab_width) + separator_width;
+                            if c < header_len {
                                 // This tab was clicked on
                                 return MouseLocation::Tabs(idx.clone(), i + offset);
                             }
+                            c -= header_len;
                         }
                         // Did not click on a tab
                         MouseLocation::Out

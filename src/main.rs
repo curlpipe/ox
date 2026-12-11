@@ -2,6 +2,7 @@
 
 mod cli;
 mod config;
+mod console_input;
 mod editor;
 mod error;
 mod events;
@@ -23,7 +24,7 @@ use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
 use kaolinite::{Document, Loc};
 use mlua::Error::{RuntimeError, SyntaxError};
-use mlua::{AnyUserData, FromLua, Lua, Value};
+use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
 use std::result::Result as RResult;
 use ui::{fatal_error, Feedback};
@@ -48,22 +49,24 @@ fn main() {
     cli.basic_options();
 
     // Activate configuration assistant if applicable
-    let no_config = Config::get_user_provided_config(&cli.config_path).is_none();
+    let mut user_config = Config::get_user_provided_config(&cli.config_path);
+    let no_config = user_config.is_none();
     if no_config || cli.flags.config_assist {
         if let Err(err) = Assistant::run(no_config) {
             panic!("{err:?}");
         }
+        user_config = Config::get_user_provided_config(&cli.config_path);
     }
 
     // Run the editor
-    let result = run(&cli);
+    let result = run(&cli, user_config);
     if let Err(err) = result {
         panic!("{err:?}");
     }
 }
 /// Run the editor
 #[allow(clippy::too_many_lines)]
-fn run(cli: &CommandLineInterface) -> Result<()> {
+fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     // Create lua interpreter
     let lua = Lua::new();
 
@@ -77,6 +80,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     let editor = lua.create_userdata(editor)?;
     lua.globals().set("editor", editor.clone())?;
 
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
     // Inject the networking library for plug-ins to use
     handle_lua_error(
         "",
@@ -85,8 +89,9 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     );
 
     // Load config and initialise
-    lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    let result = ged!(mut &editor).load_config(&cli.config_path, &lua);
+    let result =
+        ged!(mut &editor).apply_config(&cli.config_path, user_config.as_deref(), &lua);
+    drop(user_config);
     if let Some(err) = result {
         // Handle error if available
         handle_lua_error("configuration", Err(err), &mut ged!(mut &editor).feedback);
@@ -106,17 +111,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     }
 
     // Load in the file types
-    let file_types = lua
-        .globals()
-        .get("file_types")
-        .unwrap_or(Value::Table(lua.create_table()?));
-    let file_types = FileTypes::from_lua(file_types, &lua).unwrap_or_default();
-    ged!(mut &editor)
-        .config
-        .document
-        .borrow_mut::<config::Document>()
-        .unwrap()
-        .file_types = file_types;
+    ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
     for (c, file) in cli.to_open.iter().enumerate() {
@@ -156,16 +151,16 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
         let stdin = cli::get_stdin();
         let mut holder = ged!(mut &editor);
         holder.blank()?;
-        let this_doc = holder.doc_len().saturating_sub(1);
         let current_ptr = holder.ptr.clone();
-        let doc = &mut holder.files.get_atom_mut(current_ptr).unwrap().0[this_doc].doc;
+        let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
+        let this_doc = (*current + 1).min(tabs.len() - 1);
+        let file = &mut tabs[this_doc];
+        let doc = &mut file.doc;
         doc.exe(Event::Insert(Loc { x: 0, y: 0 }, stdin))?;
         doc.load_to(doc.size.h);
-        let lines = doc.lines.clone();
-        let hl = holder.get_highlighter(this_doc);
-        hl.run(&lines);
+        file.highlighter.run(&doc.lines);
         if cli.flags.read_only {
-            holder.get_doc(this_doc).info.read_only = true;
+            doc.info.read_only = true;
         }
     }
 
@@ -192,6 +187,13 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
         let event = wait_for_event(&editor, &lua)?;
 
         // Handle the event
+        {
+            let mut editor = ged!(mut &editor);
+            let macros = &mut editor.macro_man;
+            // A macro command can discard its invoking key and any prompt input.
+            macros.event_start = Some(macros.sequence.len());
+            macros.register(event.clone());
+        }
         let original_loc = ged!(&editor)
             .try_doc()
             .map(Document::char_loc)
@@ -216,6 +218,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
             run_editor_command(&editor, &command, &lua);
         }
         ged!(mut &editor).command = None;
+        ged!(mut &editor).macro_man.event_start = None;
     }
 
     // Run any plugin cleanup operations
@@ -242,7 +245,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (before event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("before:paste", lua)?;
         for listener in listeners {
             handle_lua_error(
@@ -270,7 +273,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (after event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("paste", lua)?;
         for listener in listeners {
             handle_lua_error(

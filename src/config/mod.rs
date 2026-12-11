@@ -133,17 +133,39 @@ impl Config {
         });
 
         // Push in configuration globals
-        lua.globals().set("syntax", syntax_highlighting.clone())?;
-        lua.globals().set("line_numbers", line_numbers.clone())?;
-        lua.globals()
-            .set("greeting_message", greeting_message.clone())?;
-        lua.globals().set("help_message", help_message.clone())?;
-        lua.globals().set("status_line", status_line.clone())?;
-        lua.globals().set("tab_line", tab_line.clone())?;
-        lua.globals().set("file_tree", file_tree.clone())?;
-        lua.globals().set("colors", colors.clone())?;
-        lua.globals().set("terminal", terminal.clone())?;
-        lua.globals().set("document", document.clone())?;
+        let globals = lua.globals();
+        globals.set("syntax", syntax_highlighting.clone())?;
+        globals.set("line_numbers", line_numbers.clone())?;
+        globals.set("greeting_message", greeting_message.clone())?;
+        globals.set("help_message", help_message.clone())?;
+        globals.set("status_line", status_line.clone())?;
+        globals.set("tab_line", tab_line.clone())?;
+        globals.set("file_tree", file_tree.clone())?;
+        globals.set("colors", colors.clone())?;
+        globals.set("terminal", terminal.clone())?;
+        globals.set("document", document.clone())?;
+        #[cfg(windows)]
+        globals.set(
+            "windows_shell",
+            lua.create_function(|_, command: String| {
+                use std::os::windows::process::CommandExt as _;
+
+                // A child attached to the same console can reset its shared input mode.
+                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+                let output = std::process::Command::new("cmd.exe")
+                    .args(["/D", "/S", "/C"])
+                    .raw_arg(format!("\"{command}\""))
+                    .creation_flags(CREATE_NO_WINDOW)
+                    .output();
+                Ok(match output {
+                    Ok(output) => (
+                        output.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&output.stdout).into_owned(),
+                    ),
+                    Err(error) => (-1, error.to_string()),
+                })
+            })?,
+        )?;
 
         // Define task list
         let task_manager_clone = Arc::clone(&task_manager);
@@ -153,7 +175,7 @@ impl Config {
                 task_manager_clone.lock().unwrap().execution_list()
             ))
         })?;
-        lua.globals().set("get_task_list", get_task_list)?;
+        globals.set("get_task_list", get_task_list)?;
 
         // Provide a function "after" to run a function after n seconds
         let task_manager_clone = Arc::clone(&task_manager);
@@ -165,7 +187,7 @@ impl Config {
                 .attach(delay, target, false);
             Ok(())
         })?;
-        lua.globals().set("after", after)?;
+        globals.set("after", after)?;
 
         // Provide a function "every" to run a function every n seconds
         let task_manager_clone = Arc::clone(&task_manager);
@@ -177,7 +199,7 @@ impl Config {
                 .attach(delay, target, true);
             Ok(())
         })?;
-        lua.globals().set("every", every)?;
+        globals.set("every", every)?;
 
         Ok(Config {
             syntax_highlighting,
@@ -194,32 +216,36 @@ impl Config {
         })
     }
 
-    /// Actually take the configuration file, open it and interpret it
-    pub fn read(path: &str, lua: &Lua) -> Result<()> {
+    /// Run the bundled defaults, optional user configuration and built-in plugins in order.
+    pub fn read(user_config: Option<&str>, lua: &Lua) -> Result<()> {
+        let globals = lua.globals();
+        globals.set("plugins", lua.create_table()?)?;
+        globals.set("builtins", lua.create_table()?)?;
+        globals.set("plugin_issues", false)?;
         // Load the default config to start with
         lua.load(DEFAULT_CONFIG).exec()?;
 
-        // Attempt to read config file from home directory
-        let user_provided = Self::get_user_provided_config(path);
-        let mut user_provided_config = false;
-        if let Some(config) = user_provided {
+        let user_provided_config = user_config.is_some();
+        if let Some(config) = user_config {
             // Reset plugin status based on built-in configuration file
-            lua.load("plugins = {}").exec()?;
-            lua.load("builtins = {}").exec()?;
+            globals.set("plugins", lua.create_table()?)?;
+            globals.set("builtins", lua.create_table()?)?;
+            globals.set("plugin_issues", false)?;
             // Load in user-defined configuration file
             lua.load(config).exec()?;
-            user_provided_config = true;
         }
 
-        // Determine whether or not to load built-in plugins
-        let builtins: Vec<(&str, &str)> = vec![
+        // Use the embedded copy only when the plugin is requested and no local copy was found.
+        let builtins = [
             ("autoindent.lua", AUTOINDENT),
             ("quickcomment.lua", QUICKCOMMENT),
             ("pairs.lua", PAIRS),
         ];
-        for (name, code) in &builtins {
+        globals.set("global_event_mapping", lua.create_table()?)?;
+        let run_plugin = globals.get::<LuaFunction>("run_plugin")?;
+        for (name, code) in builtins {
             if Self::load_bi(name, user_provided_config, lua) {
-                lua.load(*code).exec()?;
+                run_plugin.call::<()>(lua.load(code).into_function()?)?;
             }
         }
 
@@ -234,42 +260,25 @@ impl Config {
 
     /// Read the user-provided config
     pub fn get_user_provided_config(path: &str) -> Option<String> {
-        if let Ok(path) = shellexpand::full(&path) {
-            if let Ok(config) = std::fs::read_to_string(path.to_string()) {
-                return Some(config);
-            }
-        }
-        None
+        let path = shellexpand::full(path).ok()?;
+        std::fs::read_to_string(path.as_ref()).ok()
     }
 
     /// Decide whether to load a built-in plugin
     pub fn load_bi(name: &str, user_provided_config: bool, lua: &Lua) -> bool {
+        // Load our builtins
+        let builtins = lua.globals().get::<LuaTable>("builtins").unwrap();
+        // Check if we should load them
         if user_provided_config {
-            // Get list of requested built-in plugins
-            let plugins: Vec<String> = lua
-                .globals()
-                .get::<LuaTable>("builtins")
-                .unwrap()
-                .sequence_values()
+            // Find the plugins the user wants to load but doesn't have
+            // If the plugin isn't available, we want to use the built-in one
+            builtins.sequence_values()
                 .filter_map(std::result::Result::ok)
-                .collect();
-            // If the user wants to load the plug-in but it isn't available
-            if let Some(idx) = plugins.iter().position(|p| p.ends_with(name)) {
-                // User wants the plug-in
-                let path = &plugins[idx];
-                // true if plug-in isn't avilable
-                !std::path::Path::new(path).exists()
-            } else {
-                // User doesn't want the plug-in
-                false
-            }
+                .find(|path: &String| path.ends_with(name))
+                .is_some_and(|path| !std::path::Path::new(&path).exists())
         } else {
             // User hasn't provided configuration file, check for local copy
-            !lua.globals()
-                .get::<LuaTable>("plugins")
-                .unwrap()
-                .sequence_values()
-                .filter_map(std::result::Result::ok)
+            !builtins.sequence_values().filter_map(std::result::Result::ok)
                 .any(|p: String| p.ends_with(name))
         }
     }
@@ -353,30 +362,23 @@ impl LuaUserData for Document {
 }
 
 impl FromLua for FileTypes {
-    fn from_lua(value: LuaValue, lua: &Lua) -> std::result::Result<Self, LuaError> {
+    fn from_lua(value: LuaValue, _: &Lua) -> std::result::Result<Self, LuaError> {
         let mut result = vec![];
         if let LuaValue::Table(table) = value {
-            for i in table.pairs::<String, LuaTable>() {
-                let (name, info) = i?;
+            table.for_each::<String, LuaTable>(|name, info| {
                 let icon = info.get::<String>("icon")?;
-                let extensions = info
-                    .get::<LuaTable>("extensions")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
-                let files = info
-                    .get::<LuaTable>("files")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
-                let modelines = info
-                    .get::<LuaTable>("modelines")
-                    .unwrap_or(lua.create_table()?)
-                    .pairs::<usize, String>()
-                    .filter_map(|val| if let Ok((_, v)) = val { Some(v) } else { None })
-                    .collect::<Vec<String>>();
+                let list = |key| {
+                    let Ok(values) = info.get::<LuaTable>(key) else {
+                        return Vec::new();
+                    };
+                    values
+                        .pairs::<usize, String>()
+                        .filter_map(|entry| entry.ok().map(|(_, value)| value))
+                        .collect()
+                };
+                let extensions = list("extensions");
+                let files = list("files");
+                let modelines = list("modelines").into_iter().map(Into::into).collect();
                 let color = info.get::<String>("color")?;
                 result.push(FileType {
                     name,
@@ -386,8 +388,11 @@ impl FromLua for FileTypes {
                     modelines,
                     color,
                 });
-            }
+                Ok(())
+            })?;
         }
+        // Lua table iteration is unordered. Break ties within a match category by type name.
+        result.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         Ok(Self { types: result })
     }
 }

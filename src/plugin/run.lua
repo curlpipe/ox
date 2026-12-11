@@ -1,23 +1,19 @@
 -- Code for running and processing plug-ins
 
-global_event_mapping = {}
-
-function merge_event_mapping()
-    for key, f in pairs(event_mapping) do
-        if global_event_mapping[key] ~= nil then
-            table.insert(global_event_mapping[key], f)
-        else
-            global_event_mapping[key] = {f,}
-        end
-    end
-    event_mapping = {}
-end
-
-for c, path in ipairs(plugins) do
-    merge_event_mapping()
-    dofile(path)
+for _, path in ipairs(plugins) do
+    run_plugin(dofile, path)
 end
 merge_event_mapping()
+
+-- Windows reserves Ctrl+Esc for the Start menu.
+if path_sep == "\\" and not global_event_mapping.f8 then
+    global_event_mapping.f8 = {function()
+        if editor.macro_recording then
+            editor:macro_record_stop()
+            editor:display_info("Macro recorded")
+        end
+    end}
+end
 
 -- Function to remap keys if necessary
 function remap_keys(from, to)
@@ -29,12 +25,11 @@ function remap_keys(from, to)
             for i = 1, #global_event_mapping[from] do
                 table.insert(global_event_mapping[to], global_event_mapping[from][i])
             end
-            global_event_mapping[from] = nil
         else
             -- Transfer name to char
             global_event_mapping[to] = global_event_mapping[from]
-            global_event_mapping[from] = nil
         end
+        global_event_mapping[from] = nil
     end
 end
 

@@ -1,5 +1,5 @@
 use crate::event::Status;
-use crate::utils::{tab_boundaries_backward, tab_boundaries_forward, width};
+use crate::utils::soft_tab_at;
 use crate::{Document, Loc};
 use std::ops::Range;
 
@@ -71,17 +71,23 @@ impl Document {
     /// Select with the cursor left
     pub fn select_left(&mut self) -> Status {
         // Return if already at start of line
-        if self.loc().x == 0 {
+        if self.char_ptr == 0 {
             return Status::StartOfLine;
         }
+        // Pass any zero-width characters before moving left one display position.
+        while self.char_ptr > 1 && self.width_of(self.loc().y, self.char_ptr - 1) == 0 {
+            self.char_ptr -= 1;
+        }
         // Determine the width of the character to traverse
-        let line = self.line(self.loc().y).unwrap_or_default();
-        let boundaries = tab_boundaries_backward(&line, self.tab_width);
-        let width = if boundaries.contains(&self.char_ptr) {
+        let line = self.lines.get(self.loc().y)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let soft_tab = self.char_ptr
+            .checked_sub(self.tab_width)
+            .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
+        let width = if soft_tab {
             // Push the character pointer up
-            self.char_ptr = self
-                .char_ptr
-                .saturating_sub(self.tab_width.saturating_sub(1));
+            self.char_ptr = self.char_ptr.saturating_sub(self.tab_width.saturating_sub(1));
             // There are spaces that should be treated as tabs (so should traverse the tab width)
             self.tab_width
         } else {
@@ -107,14 +113,15 @@ impl Document {
     /// Select with the cursor right
     pub fn select_right(&mut self) -> Status {
         // Return if already on end of line
-        let line = self.line(self.loc().y).unwrap_or_default();
-        let width = width(&line, self.tab_width);
-        if width == self.loc().x {
+        let line = self.lines.get(self.loc().y)
+            .map(String::as_str)
+            .unwrap_or_default();
+        let length = line.chars().count();
+        if self.char_ptr >= length {
             return Status::EndOfLine;
         }
         // Determine the width of the character to traverse
-        let boundaries = tab_boundaries_forward(&line, self.tab_width);
-        let width = if boundaries.contains(&self.char_ptr) {
+        let width = if soft_tab_at(line, self.char_ptr, self.tab_width) {
             // Push the character pointer up
             self.char_ptr += self.tab_width.saturating_sub(1);
             // There are spaces that should be treated as tabs (so should traverse the tab width)
@@ -127,6 +134,10 @@ impl Document {
         self.cursor.loc.x += width;
         // Update the character pointer
         self.char_ptr += 1;
+        // Include trailing zero-width characters in the same cursor step.
+        while self.char_ptr < length && self.width_of(self.loc().y, self.char_ptr) == 0 {
+            self.char_ptr += 1;
+        }
         self.bring_cursor_in_viewport();
         self.old_cursor = self.loc().x;
         Status::None
@@ -169,6 +180,7 @@ impl Document {
     pub fn move_bottom(&mut self) {
         let last = self.len_lines();
         self.move_to(&Loc::at(0, last));
+        self.old_cursor = 0;
     }
 
     /// Select to the top of the document
@@ -209,17 +221,18 @@ impl Document {
         self.old_cursor = 0;
         // Calculate where to move the cursor
         let new_cursor_y = self.cursor.loc.y + self.size.h;
-        if new_cursor_y <= self.len_lines() {
+        let lines = self.len_lines();
+        if new_cursor_y <= lines {
             // Cursor is in range, move to the new location and shift down offset proportionally
             self.cursor.loc.y = new_cursor_y;
             self.offset.y += self.size.h;
-        } else if self.len_lines() < self.offset.y + self.size.h {
+        } else if lines < self.offset.y + self.size.h {
             // End line is in view, no need to move offset
-            self.cursor.loc.y = self.len_lines().saturating_sub(1);
+            self.cursor.loc.y = lines.saturating_sub(1);
         } else {
             // Cursor would be out of range (adjust to bottom of document)
-            self.cursor.loc.y = self.len_lines().saturating_sub(1);
-            self.offset.y = self.len_lines().saturating_sub(self.size.h);
+            self.cursor.loc.y = lines.saturating_sub(1);
+            self.offset.y = lines.saturating_sub(self.size.h);
         }
         // Clean up
         self.load_to(self.offset.y + self.size.h);
@@ -272,11 +285,9 @@ impl Document {
     /// Function to select to a specific y position
     pub fn select_to_y(&mut self, y: usize) {
         // Bounds checking
-        if self.loc().y != y && y <= self.len_lines() {
-            self.cursor.loc.y = y;
-        } else if y > self.len_lines() {
-            self.cursor.loc.y = self.len_lines();
-        }
+        self.cursor.loc.y = y.min(self.len_lines());
+        // Load the destination line before snapping against its text and width maps.
+        self.load_to(self.cursor.loc.y + 1);
         // Snap to end of line
         self.fix_dangling_cursor();
         // Ensure cursor isn't in the middle of a longer character
@@ -284,8 +295,6 @@ impl Document {
         // Correct the character pointer
         self.update_char_ptr();
         self.bring_cursor_in_viewport();
-        // Load any lines necessary
-        self.load_to(self.offset.y + self.size.h);
     }
 
     /// Move the view down
@@ -408,14 +417,12 @@ impl Document {
 
     /// Delete the currently selected text
     pub fn remove_selection(&mut self) {
-        self.file.remove(self.selection_range());
-        self.reload_lines();
-        let mut goto = self.selection_loc_bound().0;
-        goto.x = self.display_idx(&goto);
-        self.cursor.loc = goto;
-        self.char_ptr = self.character_idx(&self.cursor.loc);
-        self.cancel_selection();
-        self.bring_cursor_in_viewport();
+        if self.info.read_only || self.is_selection_empty() {
+            return;
+        }
+        let range = self.selection_range();
+        let start = range.start;
+        self.edit_text(range, "", start);
     }
 
     /// Cancels the current selection

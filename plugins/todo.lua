@@ -1,5 +1,5 @@
 --[[
-Todo Lists v0.3
+Todo Lists v0.4
 
 This plug-in will provide todo list functionality on files with the extension .todo
 You can mark todos as done / not done by using the Ctrl + Enter key combination
@@ -37,7 +37,7 @@ function todo_lists:how_complete()
             total = total + 1
         end
     end
-    local percentage = math.floor(complete / total * 100 + 0.5)
+    local percentage = total == 0 and 0 or math.floor(complete / total * 100 + 0.5)
     -- Return a really nice message
     return complete .. "/" .. total .. " done" .. " - " .. percentage .. "% complete"
 end

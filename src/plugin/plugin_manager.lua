@@ -2,6 +2,13 @@
 
 plugin_manager = {}
 
+-- Recognise both quoting styles for load_plugin calls, including indented calls.
+local function loads_plugin(line, plugin)
+    local double_quoted = '^%s*load_plugin%("' .. plugin .. '.lua"%)'
+    local single_quoted = "^%s*load_plugin%('" .. plugin .. ".lua'%)"
+    return line:match(double_quoted) or line:match(single_quoted)
+end
+
 -- Install a plug-in
 function plugin_manager:install(plugin)
     -- Check if downloaded / in config
@@ -39,14 +46,14 @@ function plugin_manager:install(plugin)
         end
     end
     -- Do the installing
-    if do_download then 
+    if do_download then
         local result = plugin_manager:download_plugin(plugin)
         if result ~= nil then
             editor:display_error(result)
             return true
         end
     end
-    if do_enabling then 
+    if do_enabling then
         local result = plugin_manager:append_to_config(plugin)
         if result ~= nil then
             editor:display_error(result)
@@ -134,35 +141,40 @@ function plugin_manager:download_plugin(plugin)
     if resp == "404: Not Found" then
         return "Plug-in not found in repository"
     end
+    if not resp or resp:match("^%s*$") or not load(resp, plugin, "t") then
+        return "Download for " .. plugin .. " did not contain a valid Lua script"
+    end
     -- Find the path to download it to
     local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Create the plug-in directory if it doesn't already exist
     if not dir_exists(plugin_path) then
         local command
-        if package.config.sub(1,1) == '\\' then
-            command = "mkdir " .. plugin_path
+        if path_sep == '\\' then
+            command = 'mkdir "' .. plugin_path .. '"'
         else
-            command = "mkdir -p " .. plugin_path
+            command = "mkdir -p '" .. plugin_path:gsub("'", "'\\''") .. "'"
         end
         if shell:run(command) ~= 0 then
             return "Failed to make directory at " .. plugin_path
         end
     end
     -- Write it to a file
-    file = io.open(path, "w")
+    local file, err = io.open(path, "w")
     if not file then
-        return "Failed to write to " .. path
+        return "Could not open " .. path .. ": " .. err
     end
-    file:write(resp)
-    file:close()
+    local written, write_error = file:write(resp)
+    local closed, close_error = file:close()
+    if not written or not closed then
+        return "Could not write " .. path .. ": " .. (write_error or close_error)
+    end
     return nil
 end
 
 -- Remove a plug-in from the configuration directory
 function plugin_manager:remove_plugin(plugin)
     -- Obtain the path
-    local path = package.config:sub(1,1) == '\\' and home .. "/ox" or home .. "/.config/ox"
-    path = path .. "/" .. plugin .. ".lua"
+    local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Remove the file
     local success, err = os.remove(path)
     if not success then
@@ -181,9 +193,7 @@ function plugin_manager:plugin_in_config(plugin)
     if not file then return false end
     -- Check each line to see whether it is being loaded
     for line in file:lines() do
-        local pattern1 = '^load_plugin%("' .. plugin .. '.lua"%)'
-        local pattern2 = "^load_plugin%('" .. plugin .. ".lua'%)"
-        if line:match(pattern1) or line:match(pattern2) then
+        if loads_plugin(line, plugin) then
             file:close()
             return true
         end
@@ -219,11 +229,9 @@ function plugin_manager:remove_from_config(plugin)
     end
     file:close()
     -- Run through each line and only write back the non-offending lines
-    local file = io.open(path, "w")
+    file = io.open(path, "w")
     for _, line in ipairs(lines) do
-        local pattern1 = '^load_plugin%("' .. plugin .. '.lua"%)'
-        local pattern2 = "^load_plugin%('" .. plugin .. ".lua'%)"
-        if not line:match(pattern1) and not line:match(pattern2) then
+        if not loads_plugin(line, plugin) then
             file:write(line .. "\n")
         end
     end
@@ -259,7 +267,7 @@ function plugin_manager:latest_version(plugin)
     local url = "https://raw.githubusercontent.com/curlpipe/ox/refs/heads/master/plugins/" .. plugin .. ".lua"
     local resp = http.get(url)
     if resp == "404: Not Found" then return nil end
-    -- Attempt to find a version indicator in the first 10 lines of the file
+    -- Scan the remote source for its first version indicator.
     local version = nil
     for line in resp:gmatch("[^\r\n]+") do
         -- See if there is a match

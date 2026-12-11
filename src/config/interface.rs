@@ -4,14 +4,43 @@ use crate::editor::{Editor, FileContainer};
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Shell;
 use crate::Feedback;
-use kaolinite::searching::Searcher;
 use kaolinite::utils::{get_absolute_path, get_file_ext, get_file_name};
 use mlua::prelude::*;
+use std::cell::LazyCell;
 use std::result::Result as RResult;
+use std::sync::LazyLock;
 
 use super::issue_warning;
 
 type LuaRes<T> = RResult<T, LuaError>;
+
+static PLACEHOLDER: LazyLock<regex::Regex> = LazyLock::new(|| {
+    regex::Regex::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}").expect("valid placeholder regex")
+});
+
+/// Substitute a template value without allocating when its marker is absent.
+fn replace_placeholder(template: &mut String, marker: &str, value: &str) {
+    if template.contains(marker) {
+        *template = template.replace(marker, value);
+    }
+}
+
+/// Expand callbacks in template order. Each callback may supply the next marker.
+fn expand_callbacks<A: IntoLuaMulti>(
+    template: &mut String,
+    lua: &Lua,
+    args: impl Fn() -> A,
+) -> LuaRes<()> {
+    while let Some(marker) = PLACEHOLDER.find(template).map(|m| m.as_str()) {
+        let name = &marker[1..marker.len() - 1];
+        let Ok(callback) = lua.globals().get::<LuaFunction>(name) else {
+            break;
+        };
+        let value = callback.call::<LuaString>(args())?;
+        *template = template.replace(marker, value.to_string_lossy().as_str());
+    }
+    Ok(())
+}
 
 /// For storing general configuration related to the terminal functionality
 #[derive(Debug)]
@@ -138,24 +167,7 @@ impl GreetingMessage {
         result = result.replace("{highlight_start}", "").to_string();
         result = result.replace("{highlight_end}", "").to_string();
         // Find functions to call and substitute in
-        let mut searcher = Searcher::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}");
-        while let Some(m) = searcher.lfind(&result) {
-            let name = m
-                .text
-                .chars()
-                .skip(1)
-                .take(m.text.chars().count().saturating_sub(2))
-                .collect::<String>();
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                if let Ok(r) = func.call::<LuaString>(()) {
-                    result = result.replace(&m.text, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
+        let _ = expand_callbacks(&mut result, lua, || ());
         (result, highlighted)
     }
 }
@@ -194,29 +206,9 @@ impl Default for HelpMessage {
 impl HelpMessage {
     /// Take the configuration information and render the help message
     pub fn render(&self, lua: &Lua) -> Vec<(bool, String)> {
-        let mut message = self.format.clone();
-        //result = result.replace("{highlight_start}", &highlight).to_string();
-        //result = result.replace("{highlight_end}", &editor_fg).to_string();
-        message = message.replace("{version}", VERSION).to_string();
+        let mut message = self.format.replace("{version}", VERSION);
         // Find functions to call and substitute in
-        let mut searcher = Searcher::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}");
-        while let Some(m) = searcher.lfind(&message) {
-            let name = m
-                .text
-                .chars()
-                .skip(1)
-                .take(m.text.chars().count().saturating_sub(2))
-                .collect::<String>();
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                if let Ok(r) = func.call::<LuaString>(()) {
-                    message = message.replace(&m.text, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
-            } else {
-                break;
-            }
-        }
+        let _ = expand_callbacks(&mut message, lua, || ());
         let mut highlighted = false;
         let mut result = vec![];
         for line in message.split('\n') {
@@ -270,53 +262,35 @@ impl Default for TabLine {
 impl TabLine {
     /// Take the configuration information and render the tab line
     pub fn render(&self, lua: &Lua, fc: &FileContainer, fb: &mut Feedback) -> String {
-        let path = fc
-            .doc
-            .file_name
-            .clone()
-            .unwrap_or_else(|| "[No Name]".to_string());
-        let file_extension = get_file_ext(&path).unwrap_or_else(|| "Unknown".to_string());
-        let absolute_path = get_absolute_path(&path).unwrap_or_else(|| "[No Name]".to_string());
-        let file_name = get_file_name(&path).unwrap_or_else(|| "[No Name]".to_string());
-        let icon = fc.file_type.clone().map_or("󰈙 ".to_string(), |t| t.icon);
+        let path = fc.doc.file_name.as_deref().unwrap_or("[No Name]");
+        let file_extension = get_file_ext(path);
+        let file_extension = file_extension.as_deref().unwrap_or("Unknown");
+        let absolute_path = LazyCell::new(|| get_absolute_path(path));
+        let file_name = get_file_name(path);
+        let file_name = file_name.as_deref().unwrap_or("[No Name]");
+        let icon = fc.file_type.as_ref().map_or("󰈙 ", |t| t.icon.as_str());
         let modified = if fc.doc.event_mgmt.with_disk(&fc.doc.take_snapshot()) {
             ""
         } else {
             "[+]"
         };
         let mut result = self.format.clone();
-        result = result
-            .replace("{file_extension}", &file_extension)
-            .to_string();
-        result = result.replace("{file_name}", &file_name).to_string();
-        result = result
-            .replace("{absolute_path}", &absolute_path)
-            .to_string();
-        result = result.replace("{path}", &path).to_string();
-        result = result.replace("{modified}", modified).to_string();
-        result = result.replace("{icon}", &icon).to_string();
+        replace_placeholder(&mut result, "{file_extension}", file_extension);
+        replace_placeholder(&mut result, "{file_name}", file_name);
+        if result.contains("{absolute_path}") {
+            result = result.replace(
+                "{absolute_path}",
+                absolute_path.as_deref().unwrap_or("[No Name]"),
+            );
+        }
+        replace_placeholder(&mut result, "{path}", path);
+        replace_placeholder(&mut result, "{modified}", modified);
+        replace_placeholder(&mut result, "{icon}", icon);
         // Find functions to call and substitute in
-        let mut searcher = Searcher::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}");
-        while let Some(m) = searcher.lfind(&result) {
-            let name = m
-                .text
-                .chars()
-                .skip(1)
-                .take(m.text.chars().count().saturating_sub(2))
-                .collect::<String>();
-            if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                match func.call::<LuaString>(absolute_path.clone()) {
-                    Ok(r) => {
-                        result = result.replace(&m.text, r.to_string_lossy().as_str());
-                    }
-                    Err(e) => {
-                        *fb = Feedback::Error(format!("Error occured in tab line: {e:?}"));
-                        break;
-                    }
-                }
-            } else {
-                break;
-            }
+        if let Err(e) = expand_callbacks(&mut result, lua, || {
+            absolute_path.as_deref().unwrap_or("[No Name]")
+        }) {
+            *fb = Feedback::Error(format!("Error occured in tab line: {e:?}"));
         }
         result
     }
@@ -364,18 +338,14 @@ impl StatusLine {
         let mut result = vec![];
         let fc = editor.files.get(ptr.to_vec()).unwrap();
         let doc = &fc.doc;
-        let path = doc
-            .file_name
-            .clone()
-            .unwrap_or_else(|| "[No Name]".to_string());
-        let file_extension = get_file_ext(&path).unwrap_or_else(|| "Unknown".to_string());
-        let absolute_path = get_absolute_path(&path).unwrap_or_else(|| "[No Name]".to_string());
-        let file_name = get_file_name(&path).unwrap_or_else(|| "[No Name]".to_string());
-        let file_type = fc
-            .file_type
-            .clone()
-            .map_or("Unknown".to_string(), |ft| ft.name);
-        let icon = fc.file_type.clone().map_or("󰈙 ".to_string(), |ft| ft.icon);
+        let path = doc.file_name.as_deref().unwrap_or("[No Name]");
+        let file_extension = get_file_ext(path);
+        let file_extension = file_extension.as_deref().unwrap_or("Unknown");
+        let absolute_path = LazyCell::new(|| get_absolute_path(path));
+        let file_name = get_file_name(path);
+        let file_name = file_name.as_deref().unwrap_or("[No Name]");
+        let file_type = fc.file_type.as_ref().map_or("Unknown", |ft| ft.name.as_str());
+        let icon = fc.file_type.as_ref().map_or("󰈙 ", |ft| ft.icon.as_str());
         let modified = if doc.event_mgmt.with_disk(&doc.take_snapshot()) {
             ""
         } else {
@@ -387,34 +357,25 @@ impl StatusLine {
 
         for part in &self.parts {
             let mut part = part.clone();
-            part = part.replace("{file_name}", &file_name).to_string();
-            part = part
-                .replace("{file_extension}", &file_extension)
-                .to_string();
-            part = part.replace("{icon}", &icon).to_string();
-            part = part.replace("{path}", &path).to_string();
-            part = part.replace("{absolute_path}", &absolute_path).to_string();
-            part = part.replace("{modified}", modified).to_string();
-            part = part.replace("{file_type}", &file_type).to_string();
-            part = part.replace("{cursor_y}", &cursor_y).to_string();
-            part = part.replace("{cursor_x}", &cursor_x).to_string();
-            part = part.replace("{line_count}", &line_count).to_string();
-            // Find functions to call and substitute in
-            let mut searcher = Searcher::new(r"\{[A-Za-z_][A-Za-z0-9_]*\}");
-            while let Some(m) = searcher.lfind(&part) {
-                let name = m
-                    .text
-                    .chars()
-                    .skip(1)
-                    .take(m.text.chars().count().saturating_sub(2))
-                    .collect::<String>();
-                if let Ok(func) = lua.globals().get::<LuaFunction>(name) {
-                    let r = func.call::<LuaString>(absolute_path.clone())?;
-                    part = part.replace(&m.text, r.to_string_lossy().as_str());
-                } else {
-                    break;
-                }
+            replace_placeholder(&mut part, "{file_name}", file_name);
+            replace_placeholder(&mut part, "{file_extension}", file_extension);
+            replace_placeholder(&mut part, "{icon}", icon);
+            replace_placeholder(&mut part, "{path}", path);
+            if part.contains("{absolute_path}") {
+                part = part.replace(
+                    "{absolute_path}",
+                    absolute_path.as_deref().unwrap_or("[No Name]"),
+                );
             }
+            replace_placeholder(&mut part, "{modified}", modified);
+            replace_placeholder(&mut part, "{file_type}", file_type);
+            replace_placeholder(&mut part, "{cursor_y}", &cursor_y);
+            replace_placeholder(&mut part, "{cursor_x}", &cursor_x);
+            replace_placeholder(&mut part, "{line_count}", &line_count);
+            // Find functions to call and substitute in
+            expand_callbacks(&mut part, lua, || {
+                absolute_path.as_deref().unwrap_or("[No Name]")
+            })?;
             result.push(part);
         }
         let status: Vec<&str> = result.iter().map(String::as_str).collect();

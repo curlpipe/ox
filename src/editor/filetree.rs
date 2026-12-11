@@ -3,7 +3,7 @@ use crate::config::FileTree as CfgFT;
 use crate::editor::FileLayout;
 use crate::ui::size;
 use crate::{config, Editor, Feedback, FileTypes, OxError, Result};
-use kaolinite::utils::{file_or_dir, get_cwd, get_file_name};
+use kaolinite::utils::{file_or_dir, get_absolute_path, get_cwd, get_file_name};
 use std::path::{Path, PathBuf};
 
 /// How parts of a file tree are stored
@@ -384,9 +384,9 @@ impl Editor {
             // Set up file tree values
             self.old_ptr = self.ptr.clone();
             if let Some(cwd) = get_cwd() {
-                if let Ok(ft) = FileTree::build(&cwd) {
-                    self.file_tree = Some(ft);
-                    self.file_tree_selection = Some(cwd);
+                if let Ok(FileTree::Dir { path, files }) = FileTree::build(&cwd) {
+                    self.file_tree_selection = Some(path.clone());
+                    self.file_tree = Some(FileTree::Dir { path, files });
                 }
             }
             // Wrap existing file layout in new file layout
@@ -525,7 +525,7 @@ impl Editor {
 
     /// Toggle a directory to expand or contract
     pub fn file_tree_toggle_dir(&mut self) {
-        if let Some(ref mut file_tree) = &mut self.file_tree {
+        if let Some(file_tree) = &mut self.file_tree {
             if let Some(file_name) = self.file_tree_selection.as_ref() {
                 if let Some(node) = file_tree.get_mut(file_name) {
                     if let FileTree::Dir { files, .. } = node {
@@ -544,15 +544,15 @@ impl Editor {
 
     /// Expand this tree up to the parent
     pub fn file_tree_open_parent(&mut self) -> Result<()> {
-        if let Some(ref mut file_tree) = &mut self.file_tree {
+        if let Some(file_tree) = &mut self.file_tree {
             self.file_tree = Some(file_tree.open_parent()?);
         }
         Ok(())
     }
 
-    /// Expand this tree up to the parent
+    /// Make the selected directory the root of the file tree.
     pub fn file_tree_move_into(&mut self) {
-        if let Some(ref mut file_tree) = &mut self.file_tree {
+        if let Some(file_tree) = &mut self.file_tree {
             if let Some(file_name) = self.file_tree_selection.as_ref() {
                 if let Some(node) = file_tree.get_mut(file_name) {
                     if let FileTree::Dir { files, .. } = node {
@@ -569,7 +569,7 @@ impl Editor {
 
     /// Move to the top of the file tree
     pub fn file_tree_move_to_top(&mut self) {
-        if let Some(ref mut file_tree) = &mut self.file_tree {
+        if let Some(file_tree) = &mut self.file_tree {
             self.file_tree_selection = file_tree
                 .flatten()
                 .first()
@@ -579,7 +579,7 @@ impl Editor {
 
     /// Move to the bottom of the file tree
     pub fn file_tree_move_to_bottom(&mut self) {
-        if let Some(ref mut file_tree) = &mut self.file_tree {
+        if let Some(file_tree) = &mut self.file_tree {
             self.file_tree_selection = file_tree
                 .flatten()
                 .last()
@@ -595,7 +595,13 @@ impl Editor {
             self.file_tree_refresh();
             self.feedback = Feedback::Info("Folder created".to_string());
         } else {
-            std::fs::File::create(path)?;
+            if let Err(err) = std::fs::File::create_new(path) {
+                if err.kind() == std::io::ErrorKind::AlreadyExists {
+                    self.feedback = Feedback::Error("File exists".to_string());
+                    return Ok(());
+                }
+                return Err(err.into());
+            }
             self.file_tree_refresh();
             self.feedback = Feedback::Info("File created".to_string());
         }
@@ -643,7 +649,19 @@ impl Editor {
     pub fn file_tree_move(&mut self) -> Result<()> {
         if let Some(old_file) = &self.file_tree_selection.clone() {
             let path = self.path_prompt()?;
-            std::fs::rename(old_file, path.clone())?;
+            std::fs::rename(old_file, &path)?;
+            let path = get_absolute_path(&path).unwrap_or(path);
+            self.files.for_each_file_mut(&mut |file| {
+                let Some(name) = &file.doc.file_name else { return };
+                let Ok(absolute) = std::path::absolute(name) else { return };
+                let Ok(suffix) = absolute.strip_prefix(old_file) else { return };
+                let new_name = if suffix.as_os_str().is_empty() {
+                    path.clone()
+                } else {
+                    Path::new(&path).join(suffix).to_string_lossy().into_owned()
+                };
+                file.doc.file_name = Some(new_name);
+            });
             self.file_tree_refresh();
             self.file_tree_selection = Some(path.clone());
             if file_or_dir(&path) == "file" {

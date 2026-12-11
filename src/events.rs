@@ -1,5 +1,5 @@
 use crate::{ged, handle_lua_error, CEvent, Editor, Feedback, KeyEvent, KeyEventKind, Result};
-use crossterm::event::{poll, read};
+use crossterm::event::{KeyCode, KeyModifiers, poll, read};
 use mlua::{AnyUserData, Lua};
 use std::time::Duration;
 
@@ -104,12 +104,20 @@ pub fn get_event(editor: &mut Editor) -> Option<CEvent> {
         // Take from macro man
         Some(ev)
     } else if let Ok(true) = poll(Duration::from_millis(50)) {
-        if let Ok(ev) = read() {
-            // Use standard crossterm event
-            Some(ev)
-        } else {
-            None
+        // Take standard crossterm event
+        let mut event = read().ok()?;
+        if cfg!(windows) {
+            if let CEvent::Key(key) = &mut event {
+                let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;
+                // Crossterm folds AltGr into Ctrl+Alt even for translated Unicode text.
+                if key.modifiers.contains(alt_gr)
+                    && matches!(key.code, KeyCode::Char(ch) if !ch.is_ascii() && !ch.is_control())
+                {
+                    key.modifiers.remove(alt_gr);
+                }
+            }
         }
+        Some(event)
     } else {
         None
     }

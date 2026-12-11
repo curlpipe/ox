@@ -8,9 +8,15 @@ use super::Editor;
 impl Editor {
     /// Execute an edit event
     pub fn exe(&mut self, ev: Event) -> Result<()> {
+        self.execute_edit(ev, false)
+    }
+
+    /// Execute an edit with the usual undo grouping. Forward delete edits the
+    /// selected character without consuming indentation behind the cursor.
+    fn execute_edit(&mut self, ev: Event, forward_delete: bool) -> Result<()> {
         if self.try_doc().is_some() {
             let multi_cursors = !self.try_doc().unwrap().secondary_cursors.is_empty();
-            if !(self.plugin_active || self.pasting || self.macro_man.playing || multi_cursors) {
+            if !(self.plugin_active || self.macro_man.playing || multi_cursors) {
                 let last_ev = self.try_doc().unwrap().event_mgmt.last_event.as_ref();
                 // If last event is present and the same as this one, commit
                 let event_type_differs = last_ev.map(|e1| e1.same_type(&ev)) != Some(true);
@@ -27,7 +33,14 @@ impl Editor {
                 // This condition makes sure there is a copy to go back to if this is the case
                 self.try_doc_mut().unwrap().commit();
             }
-            self.try_doc_mut().unwrap().exe(ev)?;
+            let doc = self.try_doc_mut().unwrap();
+            match ev {
+                Event::Delete(loc, ref text) if forward_delete && !doc.info.read_only => {
+                    doc.replace(loc, text, "")?;
+                    doc.event_mgmt.last_event = Some(ev);
+                }
+                _ => doc.exe(ev)?,
+            }
         }
         Ok(())
     }
@@ -66,6 +79,19 @@ impl Editor {
     /// Handle the return key
     pub fn enter(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            if !doc.is_selection_empty() && !doc.info.read_only {
+                let y = doc.selection_loc_bound_disp().0.y;
+                let ending = doc.line_ending(y)
+                    .or_else(|| y.checked_sub(1).and_then(|previous| doc.line_ending(previous)))
+                    .unwrap_or("\n");
+                let range = doc.selection_range();
+                let cursor = range.start + ending.chars().count();
+                doc.commit();
+                doc.edit_text(range, ending, cursor);
+                doc.commit();
+                self.reload_highlight();
+                return Ok(());
+            }
             // Perform the changes
             if doc.loc().y == doc.len_lines() {
                 // Enter pressed on the empty line at the bottom of the document
@@ -103,6 +129,12 @@ impl Editor {
             let mut c = doc.char_ptr;
             let on_first_line = doc.loc().y == 0;
             let out_of_range = doc.out_of_range(0, doc.loc().y).is_err();
+            if c == 0 && !on_first_line && out_of_range && doc.loc().y < doc.file.len_lines() {
+                // The empty rope line after a final separator is still a valid join target.
+                self.exe(Event::SpliceUp(Loc::at(0, doc.loc().y - 1)))?;
+                self.reload_highlight();
+                return Ok(());
+            }
             if c == 0 && !on_first_line && !out_of_range {
                 // Backspace was pressed on the start of the line, move line to the top
                 self.new_row()?;
@@ -144,6 +176,10 @@ impl Editor {
     /// Delete the character in place
     pub fn delete(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc() {
+            // Delete during a selection should match the behaviour of backspace
+            if !doc.is_selection_empty() && !doc.info.read_only {
+                return self.backspace();
+            }
             let c = doc.char_ptr;
             if let Some(line) = doc.line(doc.loc().y) {
                 if let Some(ch) = line.chars().nth(c) {
@@ -151,7 +187,7 @@ impl Editor {
                         x: c,
                         y: doc.loc().y,
                     };
-                    self.exe(Event::Delete(loc, ch.to_string()))?;
+                    self.execute_edit(Event::Delete(loc, ch.to_string()), true)?;
                     if let Some(file) = self.files.get_mut(self.ptr.clone()) {
                         if !file.doc.info.read_only {
                             file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);

@@ -1,18 +1,18 @@
 use crate::document::Cursor;
 use crate::event::{Error, EventMgmt, Result};
-use crate::map::{form_map, CharMap};
-use crate::utils::get_absolute_path;
+use crate::map::{form_width_maps, CharMap};
+use crate::utils::{canonical_path_name, split_line_ending};
 use crate::{Document, Loc, Size};
-use ropey::Rope;
+use ropey::{Rope, RopeBuilder};
 use std::fs::File;
-use std::io::{BufRead, BufReader, BufWriter, Read};
+use std::io::{self, BufRead, BufWriter, Read, Write};
 
 /// A document info struct to store information about the file it represents
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct DocumentInfo {
     /// Whether or not the document can be edited
     pub read_only: bool,
-    /// Flag for an EOL
+    /// Whether the final rope line contains text without a line ending.
     pub eol: bool,
     /// Contains the number of lines buffered into the document
     pub loaded_to: usize,
@@ -28,6 +28,7 @@ impl Document {
             lines: vec![String::new()],
             dbl_map: CharMap::default(),
             tab_map: CharMap::default(),
+            zero_map: CharMap::default(),
             file_name: None,
             cursor: Cursor::default(),
             offset: Loc::default(),
@@ -47,32 +48,29 @@ impl Document {
     }
 
     /// Open a document from a file name.
+    /// Reads the full file into a rope. Display lines are prepared separately by `load_to`.
     /// # Errors
     /// Returns an error when file doesn't exist, or has incorrect permissions.
-    /// Also returns an error if the rope fails to initialise due to character set issues or
-    /// disk errors.
+    /// Read errors are returned to the caller. Invalid UTF-8 is replaced with U+FFFD.
     #[cfg(not(tarpaulin_include))]
     pub fn open<S: Into<String>>(size: Size, file_name: S) -> Result<Self> {
-        // Try to find the absolute path and load it into the reader
         let file_name = file_name.into();
         let full_path = std::fs::canonicalize(&file_name)?;
-        let file = load_rope_from_reader(BufReader::new(File::open(&full_path)?));
-        // Find the string representation of the absolute path
-        let file_name = get_absolute_path(&file_name);
+        let mut builder = RopeBuilder::new();
+        read_rope(File::open(&full_path)?, &mut builder)?;
+        let file = builder.finish();
         Ok(Self {
             info: DocumentInfo {
                 loaded_to: 0,
-                eol: !file
-                    .line(file.len_lines().saturating_sub(1))
-                    .to_string()
-                    .is_empty(),
+                eol: file.line(file.len_lines() - 1).len_bytes() != 0,
                 read_only: false,
             },
             file,
             lines: vec![],
             dbl_map: CharMap::default(),
             tab_map: CharMap::default(),
-            file_name,
+            zero_map: CharMap::default(),
+            file_name: Some(canonical_path_name(&full_path)),
             cursor: Cursor::default(),
             offset: Loc::default(),
             size,
@@ -93,8 +91,7 @@ impl Document {
         if self.info.read_only {
             Err(Error::ReadOnlyFile)
         } else if let Some(file_name) = &self.file_name {
-            self.file
-                .write_to(BufWriter::new(File::create(file_name)?))?;
+            self.save_as(file_name)?;
             self.event_mgmt.disk_write(&self.take_snapshot());
             Ok(())
         } else {
@@ -107,75 +104,107 @@ impl Document {
     /// Returns an error if the file fails to write, due to permissions
     /// or character set issues.
     pub fn save_as(&self, file_name: &str) -> Result<()> {
-        if self.info.read_only {
-            Err(Error::ReadOnlyFile)
-        } else {
-            self.file
-                .write_to(BufWriter::new(File::create(file_name)?))?;
-            Ok(())
-        }
+        self.ensure_writable()?;
+        self.write_file(File::create(file_name)?)
     }
 
-    /// Load lines in this document up to a specified index.
-    /// This must be called before starting to edit the document as
-    /// this is the function that actually load and processes the text.
-    pub fn load_to(&mut self, mut to: usize) {
-        // Make sure to doesn't go over the number of lines in the buffer
-        let len_lines = self.file.len_lines();
-        if to >= len_lines {
-            to = len_lines;
+    /// Save to a new file, failing if the destination already exists.
+    pub fn save_new(&self, file_name: &str) -> Result<()> {
+        self.ensure_writable()?;
+        self.write_file(File::create_new(file_name)?)
+    }
+
+    fn write_file(&self, file: File) -> Result<()> {
+        let mut writer = BufWriter::new(file);
+        self.file.write_to(&mut writer)?;
+        writer.flush()?;
+        Ok(())
+    }
+
+    /// Prepare the line text and character-width caches up to an exclusive index.
+    /// This reads from the in-memory rope and retains previously prepared lines.
+    /// Methods that use the display cache require the relevant lines to be prepared.
+    pub fn load_to(&mut self, to: usize) {
+        if to <= self.info.loaded_to {
+            return;
         }
-        // Only act if there are lines we haven't loaded yet
-        if to > self.info.loaded_to {
-            // For each line, run through each character and make note of any double width characters
-            for i in self.info.loaded_to..to {
-                let line: String = self.file.line(i).chars().collect();
-                // Add to char maps
-                let (dbl_map, tab_map) = form_map(&line, self.tab_width);
-                self.dbl_map.insert(i, dbl_map);
-                self.tab_map.insert(i, tab_map);
-                // Cache this line
-                self.lines
-                    .push(line.trim_end_matches(['\n', '\r']).to_string());
-            }
-            // Store new loaded point
-            self.info.loaded_to = to;
+        let to = to.min(self.file.len_lines());
+        if to <= self.info.loaded_to {
+            return;
         }
+        self.lines.reserve(to - self.info.loaded_to);
+        // Cache each display line without its separator and register its width exceptions.
+        for (index, line) in (self.info.loaded_to..to).zip(self.file.lines_at(self.info.loaded_to)) {
+            let mut line = line
+                .as_str()
+                .map_or_else(|| String::from(line), str::to_owned);
+            line.truncate(split_line_ending(&line).0.len());
+            let (double_width, tabs, zero_width) = form_width_maps(&line, self.tab_width);
+            self.dbl_map.insert(index, double_width);
+            self.tab_map.insert(index, tabs);
+            self.zero_map.insert(index, zero_width);
+            self.lines.push(line);
+        }
+        self.info.loaded_to = to;
     }
 }
 
-pub fn load_rope_from_reader<T: Read + BufRead>(mut reader: T) -> Rope {
-    let mut buffer = [0u8; 2048]; // Buffer to read chunks
-    let mut valid_string = String::new();
-    let mut incomplete_bytes = Vec::new(); // Buffer to handle partial UTF-8 sequences
+/// Decode UTF-8 lossily, returning the content read so far if the reader fails.
+pub fn load_rope_from_reader<T: Read + BufRead>(reader: T) -> Rope {
+    let mut builder = RopeBuilder::new();
+    let _ = read_rope(reader, &mut builder);
+    builder.finish()
+}
 
-    while let Ok(bytes_read) = reader.read(&mut buffer) {
-        if bytes_read == 0 {
-            break; // EOF reached
+/// Stream into the rope without keeping a second copy of the file in a string.
+fn read_rope(mut reader: impl Read, builder: &mut RopeBuilder) -> io::Result<()> {
+    let mut buffer = [0; 64 * 1024];
+    let mut carry = 0; // Bytes of a partial UTF-8 sequence retained from the previous read.
+    loop {
+        let read = loop {
+            match reader.read(&mut buffer[carry..]) {
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                result => break result,
+            }
+        };
+        let count = match read {
+            Ok(count) if count > 0 => count,
+            result => {
+                // At EOF or on a read error, finish any incomplete character lossily.
+                if carry != 0 {
+                    builder.append("\u{FFFD}");
+                }
+                return result.map(|_| ());
+            }
+        };
+
+        // Combine leftover bytes with the current chunk.
+        let end = carry + count;
+        let mut remaining = &buffer[..end];
+        carry = 0;
+        while !remaining.is_empty() {
+            match std::str::from_utf8(remaining) {
+                Ok(text) => {
+                    builder.append(text);
+                    break;
+                }
+                Err(error) => {
+                    // Append valid text before handling the invalid or incomplete sequence.
+                    let (valid, rest) = remaining.split_at(error.valid_up_to());
+                    builder.append(std::str::from_utf8(valid).expect("validated UTF-8 prefix"));
+                    if let Some(invalid_len) = error.error_len() {
+                        builder.append("\u{FFFD}");
+                        remaining = &rest[invalid_len..];
+                    } else {
+                        // A UTF-8 character can straddle two reads. Keep up to three bytes.
+                        carry = rest.len();
+                        break;
+                    }
+                }
+            }
         }
-
-        // Combine leftover bytes with current chunk
-        incomplete_bytes.extend_from_slice(&buffer[..bytes_read]);
-
-        // Attempt to decode as much UTF-8 as possible
-        match String::from_utf8(incomplete_bytes.clone()) {
-            Ok(decoded) => {
-                valid_string.push_str(&decoded); // Append valid data
-                incomplete_bytes.clear(); // Clear incomplete bytes
-            }
-            Err(err) => {
-                // Handle valid and invalid parts separately
-                let valid_up_to = err.utf8_error().valid_up_to();
-                valid_string.push_str(&String::from_utf8_lossy(&incomplete_bytes[..valid_up_to]));
-                incomplete_bytes = incomplete_bytes[valid_up_to..].to_vec(); // Retain invalid/partial
-            }
+        if carry != 0 {
+            buffer.copy_within(end - carry..end, 0);
         }
     }
-
-    // Append any remaining valid UTF-8 data
-    if !incomplete_bytes.is_empty() {
-        valid_string.push_str(&String::from_utf8_lossy(&incomplete_bytes));
-    }
-
-    Rope::from_str(&valid_string)
 }

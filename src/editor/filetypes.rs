@@ -4,7 +4,34 @@ use crate::editor::Config;
 use kaolinite::utils::get_file_name;
 use kaolinite::Document;
 use std::path::Path;
+use std::sync::OnceLock;
 use synoptic::{from_extension, Highlighter, Regex};
+
+/// A configured modeline regex, compiled on its first use and reused on later opens.
+#[derive(Debug, Clone)]
+pub struct Modeline {
+    pattern: String,
+    regex: OnceLock<Option<Regex>>,
+}
+
+impl From<String> for Modeline {
+    fn from(pattern: String) -> Self {
+        Self {
+            pattern,
+            regex: OnceLock::new(),
+        }
+    }
+}
+
+impl Modeline {
+    fn matches(&self, line: &str) -> bool {
+        let regex = self.regex.get_or_init(|| Regex::new(&format!("^(?:{})\\s*$", self.pattern)).ok());
+        match regex {
+            Some(regex) => regex.is_match(line),
+            None => false,
+        }
+    }
+}
 
 /// A struct to store different file types and provide utilities for finding the correct one
 #[derive(Default, Debug, Clone)]
@@ -15,31 +42,45 @@ pub struct FileTypes {
 
 impl FileTypes {
     pub fn identify(&self, doc: &mut Document) -> Option<FileType> {
-        for t in &self.types {
-            let mut extension = String::new();
-            let mut file_name = String::new();
-            if let Some(f) = &doc.file_name {
-                file_name = get_file_name(f).unwrap_or_default();
-                if let Some(e) = Path::new(&f).extension() {
-                    extension = e.to_str().unwrap_or_default().to_string();
+        if self.types.is_empty() {
+            return None;
+        }
+        // First we check the modeline, and return if present
+        if let Some(file_type) = self.identify_by_modeline(doc) {
+            return Some(file_type);
+        }
+        // If not, we check the file name and extension
+        let path = doc.file_name.as_deref()?;
+        self.identify_from_path(path)
+    }
+
+    fn identify_by_modeline(&self, doc: &mut Document) -> Option<FileType> {
+        doc.load_to(1);
+        let first_line = doc.lines.first()?;
+        for file_type in &self.types {
+            for modeline in &file_type.modelines {
+                if modeline.matches(first_line) {
+                    return Some(file_type.clone());
                 }
-            }
-            doc.load_to(1);
-            let first_line = doc.line(0).unwrap_or_default();
-            if t.fits(&extension, &file_name, &first_line) {
-                return Some(t.clone());
             }
         }
         None
     }
 
     pub fn identify_from_path(&self, path: &str) -> Option<FileType> {
-        if let Some(e) = Path::new(&path).extension() {
-            let file_name = get_file_name(path).unwrap_or_default();
-            let extension = e.to_str().unwrap_or_default().to_string();
-            for t in &self.types {
-                if t.fits(&extension, &file_name, "") {
-                    return Some(t.clone());
+        if let Some(file_name) = get_file_name(path) {
+            for file_type in &self.types {
+                if file_type.files.contains(&file_name) {
+                    return Some(file_type.clone());
+                }
+            }
+        }
+
+        let extension = Path::new(path).extension()?.to_str()?;
+        for file_type in &self.types {
+            for known_extension in &file_type.extensions {
+                if known_extension == extension {
+                    return Some(file_type.clone());
                 }
             }
         }
@@ -63,7 +104,7 @@ pub struct FileType {
     /// The extensions that files of this type have
     pub extensions: Vec<String>,
     /// The modelines that files of this type have
-    pub modelines: Vec<String>,
+    pub modelines: Vec<Modeline>,
     /// The colour associated with this file type
     pub color: String,
 }
@@ -82,20 +123,6 @@ impl Default for FileType {
 }
 
 impl FileType {
-    /// Determine whether a file fits with this file type
-    pub fn fits(&self, extension: &String, file_name: &String, first_line: &str) -> bool {
-        let mut modelines = false;
-        for modeline in &self.modelines {
-            if let Ok(re) = Regex::new(&format!("^{modeline}\\s*$")) {
-                if re.is_match(first_line) {
-                    modelines = true;
-                    break;
-                }
-            }
-        }
-        self.extensions.contains(extension) || self.files.contains(file_name) || modelines
-    }
-
     /// Identify the correct highlighter to use
     pub fn get_highlighter(&self, config: &Config, tab_width: usize) -> Highlighter {
         if let Some(highlighter) = config!(config, syntax).user_rules.get(&self.name) {
