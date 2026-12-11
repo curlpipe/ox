@@ -39,7 +39,7 @@ kaolinite = { path = "./kaolinite" }
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 error_set = "0.7"
 shellexpand = "3.1.0"
-synoptic = "3.0.0"
+synoptic = "3.0.1"
 regex = "1.11.1"
 
 [target.'cfg(windows)'.dependencies]

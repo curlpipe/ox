@@ -701,9 +701,9 @@ dependencies = [
 
 [[package]]
 name = "synoptic"
-version = "3.0.0"
+version = "3.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "be417a0097dafed443af0d683ef8b31399697ad07d724b2534212e3d69251ba1"
+checksum = "1a26e5f4092081b47b71b11ea206aedc7e5d56e26a2c0c59da98265cff05a28a"
 dependencies = [
  "nohash-hasher",
  "regex",
