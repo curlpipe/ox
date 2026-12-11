@@ -79,20 +79,15 @@ impl Document {
             self.char_ptr -= 1;
         }
         // Determine the width of the character to traverse
-        let line = self
-            .lines
-            .get(self.loc().y)
+        let line = self.lines.get(self.loc().y)
             .map(String::as_str)
             .unwrap_or_default();
-        let soft_tab = self
-            .char_ptr
+        let soft_tab = self.char_ptr
             .checked_sub(self.tab_width)
             .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
         let width = if soft_tab {
             // Push the character pointer up
-            self.char_ptr = self
-                .char_ptr
-                .saturating_sub(self.tab_width.saturating_sub(1));
+            self.char_ptr = self.char_ptr.saturating_sub(self.tab_width.saturating_sub(1));
             // There are spaces that should be treated as tabs (so should traverse the tab width)
             self.tab_width
         } else {
@@ -118,9 +113,7 @@ impl Document {
     /// Select with the cursor right
     pub fn select_right(&mut self) -> Status {
         // Return if already on end of line
-        let line = self
-            .lines
-            .get(self.loc().y)
+        let line = self.lines.get(self.loc().y)
             .map(String::as_str)
             .unwrap_or_default();
         let length = line.chars().count();

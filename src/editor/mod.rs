@@ -433,11 +433,11 @@ impl Editor {
     /// Load the configuration values
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
         let source = Config::get_user_provided_config(path);
-        self.load_config_source(path, source.as_deref(), lua)
+        self.apply_config(path, source.as_deref(), lua)
     }
 
     /// Apply a configuration that startup has already read from disk.
-    pub fn load_config_source(
+    pub fn apply_config(
         &mut self,
         path: &str,
         source: Option<&str>,

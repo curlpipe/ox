@@ -236,7 +236,7 @@ impl Editor {
             };
             file.doc.load_to(file.doc.offset.y + file.doc.size.h + 1);
             if self.active {
-                Self::highlight_loaded_lines(file);
+                Self::append_highlight(file);
             }
         }
         // Hide the cursor before rendering
@@ -933,13 +933,13 @@ impl Editor {
     pub fn update_highlighter(&mut self) {
         if self.active {
             if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                Self::highlight_loaded_lines(file);
+                Self::append_highlight(file);
             }
         }
     }
 
     /// Keep multiline syntax state in order as the prepared prefix grows.
-    fn highlight_loaded_lines(file: &mut FileContainer) {
+    fn append_highlight(file: &mut FileContainer) {
         let highlighted = file.highlighter.line_ref.len();
         let prepared = file.doc.info.loaded_to;
         if highlighted < prepared {

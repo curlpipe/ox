@@ -1,47 +1,73 @@
-# Kaolinite
+<h1 align="center">
+  <br>
+  <a href="https://github.com/curlpipe/kaolinite"><img src="https://i.postimg.cc/253c9YVX/image.png" alt="Markdownify" width="200"></a>
+  <br>
+  Kaolinite
+  <br>
+</h1>
 
-Kaolinite provides the document backend for the Ox terminal text editor.
+<h4 align="center">A crate to assist in the creation of TUI text editors.</h4>
 
-## Editing benchmark
+<p align="center">
+  <a href="#key-features">Key Features</a> •
+  <a href="#how-to-use">How To Use</a> •
+  <a href="#credits">Credits</a> •
+  <a href="#license">License</a>
+</p>
 
-Run the benchmark from the workspace root with release optimizations:
+## Key Features
 
-```sh
-cargo run -p kaolinite --release --example benchmark
-cargo run -p kaolinite --release --example benchmark -- "path/to/large-file.txt"
+- Buffers files to prevent hold ups when opening and saving your files
+- Unicode safe - supports double width characters on the terminal
+- Handles scrolling and cursor - No more janky cursor incrementing code
+- Dynamically handles formatting of files - Determines style on read, keeps that style on write
+	+ Unix and DOS line endings
+	+ Tabs & Spaces
+- Includes searching & replacing features
+- Line number formatting utility
+- File type recognition
+- Advanced moving abilities (by page, words, characters)
+- Includes undo & redo functionality
+- Lightweight - very few dependencies for quick compilation of your editor
+- Front-end agnostic - Feel free to use [Crossterm](https://github.com/crossterm-rs/crossterm) or [Termion](https://gitlab.redox-os.org/redox-os/termion) or anything else!
+
+## How To Use
+
+You'll need to have a modern Rust toolchain. Click [here](https://www.rust-lang.org/tools/install) if you need that.
+
+```bash
+# If you already have a project set up, ignore this step
+$ cargo new [app name]
+$ cd [app name]
+
+# Simplest way to add to your project is using cargo-edit
+# You can also manually add it into your Cargo.toml if you wish
+$ cargo install cargo-edit
+$ cargo add kaolinite
+
+# You should be ready to use the crate now!
 ```
 
-By default the example generates a 300,000-line temporary file with tabs and
-wide Unicode characters. A supplied file is opened
-for reading and edits stay in memory.
+If you require documentation, please consult https://docs.rs/kaolinite. You'll find detailed API explainations and examples.
 
-The table reports the median duration in microseconds for each operation.
-Fast operations can fall below the system timer's resolution.
-It measures file opening, initial viewport preparation, the combined time to
-open and prepare that viewport, paging with and without line preparation, character insertion and
-deletion, short text paste and deletion, and committing, undoing, and redoing an
-edit. Paging uses a 100×40 viewport and covers up to 256 pages per direction.
-Files too short to page omit the paging rows, and empty files omit the edit rows.
+Don't hesitate to contact me (see bottom of readme) if you require assistance.
 
-Fixture generation and terminal rendering are outside the measurements. File
-open timings reflect the operating system's file cache. Editing and history
-measurements use the first line with only the initial viewport prepared. Use
-the same file when comparing revisions.
 
-## What is buffered
+## Credits
 
-`Document::open` reads the entire file synchronously into the Ropey backing
-store. The read buffer limits temporary I/O memory. It does not defer reading
-any part of the file.
+This software uses the following open source crates:
 
-`Document::load_to` prepares a separate prefix of display lines and their maps
-for tabs, wide characters, and zero-width characters. The prefix starts empty
-after opening a file.
-`DocumentInfo::loaded_to` counts prepared lines. Paging forward extends the
-prefix and paging back reuses it. The prefix stays resident, so jumping to the
-end of a document can prepare every line. Ox also keeps syntax highlighting
-state through the prepared lines for multiline rules.
+- [unicode-width](https://github.com/unicode-rs/unicode-width)
+- [regex](https://github.com/rust-lang/regex)
+- [ropey](https://github.com/cessen/ropey)
+- [quick_error](https://github.com/tailhook/quick-error)
 
-`Document::read_line` reads from the rope without extending the display cache.
-A forward search scans unprepared lines directly and extends the prefix only
-when it finds a match that needs to be ready for navigation or editing.
+## License
+
+MIT
+
+---
+
+> Github [@curlpipe](https://github.com/curlpipe) &nbsp;&middot;&nbsp;
+> Discord [curlpipe](https://discord.com) &nbsp;&middot;&nbsp;
+> Crates.io [curlpipe](https://crates.io/users/curlpipe)

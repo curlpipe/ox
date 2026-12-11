@@ -78,7 +78,7 @@ for i, str in ipairs(autopairs.pairings) do
             local x, y = editor.cursor.x, editor.cursor.y
             if x == 0 or editor:get_character_at(x - 1, y) ~= start_pair then return end
             local previous = x - 2
-            -- An odd number of backslashes means the quote was escaped.
+            -- An odd number of backslashes means this pair item was escaped.
             while previous >= 0 and editor:get_character_at(previous, y) == "\\" do
                 previous = previous - 1
             end

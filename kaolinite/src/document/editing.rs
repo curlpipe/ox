@@ -31,10 +31,7 @@ impl Document {
     /// # Errors
     /// Returns an error for a read-only document or an invalid range.
     pub fn delete_with_tab(&mut self, loc: &Loc, text: &str) -> Result<()> {
-        let end = loc
-            .x
-            .checked_add(text.chars().count())
-            .ok_or(Error::OutOfRange)?;
+        let end = loc.x.checked_add(text.chars().count()).ok_or(Error::OutOfRange)?;
         let start = if text == " " && !self.in_redo {
             self.read_line(loc.y)
                 .and_then(|line| {
@@ -59,7 +56,7 @@ impl Document {
     }
 
     /// Delete exactly the given half-open range of characters on a line.
-    pub(super) fn delete_exact(&mut self, y: usize, range: Range<usize>) -> Result<()> {
+    pub fn delete_exact(&mut self, y: usize, range: Range<usize>) -> Result<()> {
         let start = self.edit_position(Loc::at(range.start, y))?;
         let end = self.edit_position(Loc::at(range.end, y))?;
         if start > end {
@@ -146,14 +143,14 @@ impl Document {
     }
 
     /// Validate an editable location and convert it to an absolute rope offset.
-    pub(super) fn edit_position(&self, loc: Loc) -> Result<usize> {
+    pub fn edit_position(&self, loc: Loc) -> Result<usize> {
         self.ensure_writable()?;
         self.out_of_range(loc.x, loc.y)?;
         Ok(self.loc_to_file_pos(&loc))
     }
 
     /// Reject direct edits as well as event-driven edits on read-only documents.
-    pub(super) fn ensure_writable(&self) -> Result<()> {
+    pub fn ensure_writable(&self) -> Result<()> {
         if self.info.read_only {
             Err(Error::ReadOnlyFile)
         } else {
@@ -162,7 +159,7 @@ impl Document {
     }
 
     /// Return the exact separator stored on this line.
-    pub(super) fn line_ending(&self, y: usize) -> Option<&'static str> {
+    pub fn line_ending(&self, y: usize) -> Option<&'static str> {
         let line = self.file.get_line(y)?;
         let mut chars = line.chars_at(line.len_chars());
         Some(match chars.prev()? {
@@ -189,12 +186,12 @@ impl Document {
     }
 
     /// Update the final-line flag from the current rope, including after undo.
-    pub(crate) fn update_eol(&mut self) {
+    pub fn update_eol(&mut self) {
         self.info.eol = self.file.line(self.file.len_lines() - 1).len_chars() != 0;
     }
 
     /// Apply a validated rope edit and update the affected display cache.
-    pub(super) fn edit_text(&mut self, range: Range<usize>, text: &str, cursor: usize) {
+    pub fn edit_text(&mut self, range: Range<usize>, text: &str, cursor: usize) {
         if range.is_empty() && text.is_empty() {
             self.move_to_file_char(cursor);
             return;

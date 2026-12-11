@@ -218,15 +218,19 @@ impl Config {
 
     /// Run the bundled defaults, optional user configuration and built-in plugins in order.
     pub fn read(user_config: Option<&str>, lua: &Lua) -> Result<()> {
+        let globals = lua.globals();
+        globals.set("plugins", lua.create_table()?)?;
+        globals.set("builtins", lua.create_table()?)?;
+        globals.set("plugin_issues", false)?;
         // Load the default config to start with
         lua.load(DEFAULT_CONFIG).exec()?;
 
         let user_provided_config = user_config.is_some();
         if let Some(config) = user_config {
             // Reset plugin status based on built-in configuration file
-            let globals = lua.globals();
             globals.set("plugins", lua.create_table()?)?;
             globals.set("builtins", lua.create_table()?)?;
+            globals.set("plugin_issues", false)?;
             // Load in user-defined configuration file
             lua.load(config).exec()?;
         }
@@ -237,16 +241,11 @@ impl Config {
             ("quickcomment.lua", QUICKCOMMENT),
             ("pairs.lua", PAIRS),
         ];
-        let globals = lua.globals();
-        let mappings = lua.create_table()?;
-        globals.set("builtin_event_mappings", mappings.clone())?;
+        globals.set("global_event_mapping", lua.create_table()?)?;
+        let run_plugin = globals.get::<LuaFunction>("run_plugin")?;
         for (name, code) in builtins {
             if Self::load_bi(name, user_provided_config, lua) {
-                // Keep the previous bindings so a built-in can bind the same key
-                // without overwriting the config or an earlier built-in.
-                mappings.push(globals.get::<LuaTable>("event_mapping")?)?;
-                globals.set("event_mapping", lua.create_table()?)?;
-                lua.load(code).exec()?;
+                run_plugin.call::<()>(lua.load(code).into_function()?)?;
             }
         }
 
@@ -267,23 +266,19 @@ impl Config {
 
     /// Decide whether to load a built-in plugin
     pub fn load_bi(name: &str, user_provided_config: bool, lua: &Lua) -> bool {
+        // Load our builtins
+        let builtins = lua.globals().get::<LuaTable>("builtins").unwrap();
+        // Check if we should load them
         if user_provided_config {
-            // Get list of requested built-in plugins
-            lua
-                .globals()
-                .get::<LuaTable>("builtins")
-                .unwrap()
-                .sequence_values()
+            // Find the plugins the user wants to load but doesn't have
+            // If the plugin isn't available, we want to use the built-in one
+            builtins.sequence_values()
                 .filter_map(std::result::Result::ok)
                 .find(|path: &String| path.ends_with(name))
                 .is_some_and(|path| !std::path::Path::new(&path).exists())
         } else {
             // User hasn't provided configuration file, check for local copy
-            !lua.globals()
-                .get::<LuaTable>("plugins")
-                .unwrap()
-                .sequence_values()
-                .filter_map(std::result::Result::ok)
+            !builtins.sequence_values().filter_map(std::result::Result::ok)
                 .any(|p: String| p.ends_with(name))
         }
     }

@@ -123,7 +123,7 @@ pub fn width_char(ch: &char, tab_width: usize) -> usize {
 }
 
 /// Check one leading-space tab group at its starting character index.
-pub(crate) fn soft_tab_at(line: &str, start: usize, tab_width: usize) -> bool {
+pub fn soft_tab_at(line: &str, start: usize, tab_width: usize) -> bool {
     if tab_width == 0 {
         return false;
     }
@@ -183,7 +183,7 @@ pub fn get_absolute_path(path: &str) -> Option<String> {
 }
 
 /// Convert an already canonical path to the document's stored filename format.
-pub(crate) fn canonical_path_name(path: &Path) -> String {
+pub fn canonical_path_name(path: &Path) -> String {
     let name = path.to_string_lossy();
     match name.strip_prefix("\\\\?\\") {
         Some(name) => name.to_owned(),

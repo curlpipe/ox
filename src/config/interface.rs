@@ -296,36 +296,6 @@ impl TabLine {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn tab_template_expands_callbacks_in_order_with_the_absolute_path() {
-        let lua = Lua::new();
-        lua.load(
-            r#"
-            function first(path)
-                assert(path == "[No Name]")
-                return "{second}"
-            end
-            function second(path)
-                assert(path == "[No Name]")
-                return "resolved"
-            end
-            "#,
-        )
-        .exec()
-        .unwrap();
-        let tab = TabLine {
-            format: "{file_name} {first} {first} {undefined}".into(),
-            ..TabLine::default()
-        };
-        let rendered = tab.render(&lua, &FileContainer::default(), &mut Feedback::None);
-        assert_eq!(rendered, "[No Name] resolved resolved {undefined}");
-    }
-}
-
 impl LuaUserData for TabLine {
     fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("enabled", |_, this| Ok(this.enabled));

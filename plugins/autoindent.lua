@@ -78,12 +78,13 @@ function autoindent:set_indent(y, new_indent)
     if y < 1 or not editor.cursor then return end
     local prefix = editor:get_line_at(y):match("^[ \t]*")
     local width = math.max(1, document.tab_width)
-    -- Work in display columns so mixed tabs and spaces can be adjusted together.
+    -- Work out the indentation we want, and the indentation we have
     local target = math.max(0, math.floor(new_indent * width + 0.5))
     local current = math.floor(self:get_indent(y) * width + 0.5)
     -- Adjust the cursor by the number of characters inserted or removed before it.
     local x = editor.cursor.x
     if target > current then
+        -- What we need is greater than what we have, insert indentation and move cursor
         local extra = target - current
         local tabs = prefix:sub(-1) == "\t" or (prefix == "" and document.indentation == "tabs")
         local addition = tabs and (("\t"):rep(extra // width) .. (" "):rep(extra % width))
@@ -91,7 +92,7 @@ function autoindent:set_indent(y, new_indent)
         editor:insert_at(addition, #prefix, y)
         if x >= #prefix then x = x + #addition end
     elseif target < current then
-        -- Change only the leading whitespace. A partial tab becomes spaces.
+        -- What we need is less than what we have, remove indentation and move cursor
         local kept, columns = 0, 0
         for i = 1, #prefix do
             local next_column = columns + (prefix:sub(i, i) == "\t" and width or 1)
@@ -107,13 +108,14 @@ function autoindent:set_indent(y, new_indent)
             x = math.min(x, kept + spaces)
         end
     else
+        -- Desired indentation already achieved!
         return
     end
     editor:move_to(x, y)
     editor:cursor_snap()
 end
 
--- Count both tabs and spaces in the leading whitespace.
+-- Get how indented a line is at a certain y index
 function autoindent:get_indent(y)
     if y == nil then return nil end
     if y < 1 then return 0 end

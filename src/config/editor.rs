@@ -117,7 +117,12 @@ impl LuaUserData for Editor {
             let path = editor.config_path.clone();
             if editor.load_config(&path, lua).is_some() {
                 editor.feedback = Feedback::Error("Failed to reload config".to_string());
+                return Ok(());
             }
+            // Rebuild the listeners and restore the manager command after config resets commands.
+            let result = lua.load(PLUGIN_RUN).exec();
+            crate::handle_lua_error("plugins", result, &mut editor.feedback);
+            lua.load(PLUGIN_MANAGER).exec()?;
             Ok(())
         });
         methods.add_method_mut("reload_plugins", |lua, editor, ()| {

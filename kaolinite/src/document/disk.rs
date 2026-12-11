@@ -14,7 +14,7 @@ pub struct DocumentInfo {
     pub read_only: bool,
     /// Whether the final rope line contains text without a line ending.
     pub eol: bool,
-    /// Length of the prepared prefix in the line and character-width caches.
+    /// Contains the number of lines buffered into the document
     pub loaded_to: usize,
 }
 
@@ -47,7 +47,8 @@ impl Document {
         }
     }
 
-    /// Read the full file into a rope. Display lines are prepared separately by `load_to`.
+    /// Open a document from a file name.
+    /// Reads the full file into a rope. Display lines are prepared separately by `load_to`.
     /// # Errors
     /// Returns an error when file doesn't exist, or has incorrect permissions.
     /// Read errors are returned to the caller. Invalid UTF-8 is replaced with U+FFFD.

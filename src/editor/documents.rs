@@ -182,9 +182,9 @@ impl FileLayout {
                     let Some(file_path) = container.doc.file_name.as_deref() else {
                         continue;
                     };
-                    if (!path.is_empty() && file_path == path)
-                        || get_absolute_path(file_path).unwrap_or_default() == path
-                    {
+                    let file_match = !path.is_empty() && file_path == path;
+                    let abs_match = get_absolute_path(file_path).unwrap_or_default() == path;
+                    if file_match || abs_match {
                         return Some((idx, ptr));
                     }
                 }

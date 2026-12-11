@@ -2,6 +2,7 @@
 
 mod cli;
 mod config;
+mod console_input;
 mod editor;
 mod error;
 mod events;
@@ -79,6 +80,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     let editor = lua.create_userdata(editor)?;
     lua.globals().set("editor", editor.clone())?;
 
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
     // Inject the networking library for plug-ins to use
     handle_lua_error(
         "",
@@ -87,9 +89,8 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     );
 
     // Load config and initialise
-    lua.load(PLUGIN_BOOTSTRAP).exec()?;
     let result =
-        ged!(mut &editor).load_config_source(&cli.config_path, user_config.as_deref(), &lua);
+        ged!(mut &editor).apply_config(&cli.config_path, user_config.as_deref(), &lua);
     drop(user_config);
     if let Some(err) = result {
         // Handle error if available

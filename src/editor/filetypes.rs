@@ -9,7 +9,7 @@ use synoptic::{from_extension, Highlighter, Regex};
 
 /// A configured modeline regex, compiled on its first use and reused on later opens.
 #[derive(Debug, Clone)]
-pub(crate) struct Modeline {
+pub struct Modeline {
     pattern: String,
     regex: OnceLock<Option<Regex>>,
 }
@@ -81,7 +81,7 @@ pub struct FileType {
     /// The extensions that files of this type have
     pub extensions: Vec<String>,
     /// The modelines that files of this type have
-    pub(crate) modelines: Vec<Modeline>,
+    pub modelines: Vec<Modeline>,
     /// The colour associated with this file type
     pub color: String,
 }

@@ -1,31 +1,7 @@
 -- Code for running and processing plug-ins
 
-global_event_mapping = {}
-
--- event_mapping holds one function per event while a script is being loaded.
--- Passing a saved table leaves the current script's bindings in place.
-function merge_event_mapping(mapping)
-    for key, f in pairs(mapping or event_mapping) do
-        if global_event_mapping[key] ~= nil then
-            table.insert(global_event_mapping[key], f)
-        else
-            global_event_mapping[key] = {f}
-        end
-    end
-    if not mapping then event_mapping = {} end
-end
-
--- Config::read saves the config bindings and then each completed built-in's
--- bindings here. The last built-in's bindings still live in event_mapping.
-for _, mapping in ipairs(builtin_event_mappings or {}) do
-    merge_event_mapping(mapping)
-end
-builtin_event_mappings = nil
-
--- Save each script's bindings before loading the next one so listeners keep their load order.
 for _, path in ipairs(plugins) do
-    merge_event_mapping()
-    dofile(path)
+    run_plugin(dofile, path)
 end
 merge_event_mapping()
 

@@ -34,6 +34,24 @@ end
 plugins = {}
 builtins = {}
 plugin_issues = false
+global_event_mapping = {}
+
+-- Keep each script's listeners before giving the next script a fresh table.
+function merge_event_mapping()
+    for key, f in pairs(event_mapping) do
+        if global_event_mapping[key] ~= nil then
+            table.insert(global_event_mapping[key], f)
+        else
+            global_event_mapping[key] = {f}
+        end
+    end
+    event_mapping = {}
+end
+
+function run_plugin(loader, ...)
+    merge_event_mapping()
+    loader(...)
+end
 
 function load_plugin(base)
     path_cross = base
@@ -64,51 +82,6 @@ function load_plugin(base)
     end
 end
 
--- Python interoperability tools
-python_interop = {}
-
-local function capture_output(command)
-    if path_sep == "\\" then
-        local _, output = windows_shell(command)
-        return output
-    end
-    local handle = io.popen(command)
-    local output = handle:read("*a")
-    handle:close()
-    return output
-end
-
-function python_interop:installation()
-    local python_output = capture_output("python --version 2>&1")
-    if python_output:find("Python") then
-        return 2
-    end
-
-    -- If 'python' didn't work, try 'python3'
-    local python3_output = capture_output("python3 --version 2>&1")
-    if python3_output:find("Python") then
-        return 3
-    end
-
-    return nil
-end
-
-function python_interop:has_module(module_name)
-    -- Use python -c "import <module>"
-    local command = "python -c \"import " .. module_name .. "\" 2>&1"
-    local result = capture_output(command)
-
-    if result == "" then  -- No output means successful import
-        return true
-    end
-
-    -- Try with python3 in case 'python' is python 2.x
-    command = "python3 -c \"import " .. module_name .. "\" 2>&1"
-    local result_python3 = capture_output(command)
-
-    return result_python3 == ""
-end
-
 -- Command line interaction
 shell = {
     is_windows = path_sep == "\\",
@@ -117,16 +90,27 @@ shell = {
 function shell:run(cmd)
     -- Runs a command (silently) and return the exit code
     if self.is_windows then
-        local status = windows_shell(cmd .. " > NUL 2>&1")
-        return status
+        cmd = cmd .. " > NUL 2>&1"
+        if windows_shell then
+            return (windows_shell(cmd))
+        end
     else
-        return select(3, os.execute(cmd .. " > /dev/null 2>&1"))
+        cmd = cmd .. " > /dev/null 2>&1"
     end
+    return select(3, os.execute(cmd))
 end
 
-function shell:output(cmd)
-    -- Runs a command (silently) and returns stdout and stderr together in a single string
-    return capture_output(cmd .. " 2>&1")
+function shell:output(command, stdout_only)
+    -- Run a shell command and capture stdout and stderr.
+    if not stdout_only then command = command .. " 2>&1" end
+    if self.is_windows and windows_shell then
+        local _, output = windows_shell(command)
+        return output
+    end
+    local handle = io.popen(command)
+    local output = handle:read("*a")
+    handle:close()
+    return output
 end
 
 function shell:spawn(cmd)
@@ -138,11 +122,7 @@ function shell:spawn(cmd)
         return nil
     else
         local command = cmd .. " > /dev/null 2>&1 & echo $!"
-        local pid = shell:output(command)
-        pid = pid:gsub("%s+", "")
-        pid = pid:gsub("\\n", "")
-        pid = pid:gsub("\\t", "")
-        return pid
+        return (self:output(command):gsub("%s+", ""))
     end
 end
 
@@ -154,6 +134,34 @@ function shell:kill(pid)
     elseif pid ~= nil then
         shell:run("kill " .. tostring(pid))
     end
+end
+
+-- Python interoperability tools
+python_interop = {}
+
+function python_interop:installation()
+    local python_output = shell:output("python --version")
+    if python_output:find("Python") then
+        return 2
+    end
+
+    -- If 'python' didn't work, try 'python3'
+    local python3_output = shell:output("python3 --version")
+    if python3_output:find("Python") then
+        return 3
+    end
+
+    return nil
+end
+
+function python_interop:has_module(module_name)
+    -- Use python -c "import <module>"
+    if shell:output("python -c \"import " .. module_name .. "\"") == "" then
+        return true
+    end
+
+    -- Try with python3 in case 'python' is python 2.x
+    return shell:output("python3 -c \"import " .. module_name .. "\"") == ""
 end
 
 -- Behaviour for compiling / running projects
@@ -173,7 +181,6 @@ runner = {
 }
 
 -- Add types for built-in file type detection
--- Each type specifies its icon, matching rules, and named colour.
 file_types = {
     ["ABAP"] = {
         icon = "󰅩 ",
