@@ -326,12 +326,15 @@ impl Editor {
     pub fn save_all(&mut self) -> Result<()> {
         if let Some((files, _)) = self.files.get_atom_mut(self.ptr.clone()) {
             for file in files {
+                if file.doc.info.read_only {
+                    continue;
+                }
                 file.doc.save()?;
                 // Commit events to event manager (for undo / redo)
                 file.doc.commit();
             }
         }
-        self.feedback = Feedback::Info("Saved all documents".to_string());
+        self.feedback = Feedback::Info("Saved documents".to_string());
         Ok(())
     }
 

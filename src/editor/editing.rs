@@ -79,6 +79,19 @@ impl Editor {
     /// Handle the return key
     pub fn enter(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            if !doc.is_selection_empty() && !doc.info.read_only {
+                let y = doc.selection_loc_bound_disp().0.y;
+                let ending = doc.line_ending(y)
+                    .or_else(|| y.checked_sub(1).and_then(|previous| doc.line_ending(previous)))
+                    .unwrap_or("\n");
+                let range = doc.selection_range();
+                let cursor = range.start + ending.chars().count();
+                doc.commit();
+                doc.edit_text(range, ending, cursor);
+                doc.commit();
+                self.reload_highlight();
+                return Ok(());
+            }
             // Perform the changes
             if doc.loc().y == doc.len_lines() {
                 // Enter pressed on the empty line at the bottom of the document
@@ -163,6 +176,10 @@ impl Editor {
     /// Delete the character in place
     pub fn delete(&mut self) -> Result<()> {
         if let Some(doc) = self.try_doc() {
+            // Delete during a selection should match the behaviour of backspace
+            if !doc.is_selection_empty() && !doc.info.read_only {
+                return self.backspace();
+            }
             let c = doc.char_ptr;
             if let Some(line) = doc.line(doc.loc().y) {
                 if let Some(ch) = line.chars().nth(c) {

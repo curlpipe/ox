@@ -193,18 +193,17 @@ impl Editor {
         let mut done = false;
         let Size { w, h } = size()?;
         // Jump to match
-        let mut mtch;
         // Include a match at the cursor when opening the replace menu.
-        if let Some(m) = self.next_match(&target, 0) {
-            mtch = m;
+        let mut mtch = if let Some(m) = self.next_match(&target, 0) {
+            Some(m)
         } else if let Some(m) = self.prev_match(&target) {
             // Automatically move to previous match, keeping not of what that match is
             // This happens if there are no matches further down the document, only above
-            mtch = m;
+            Some(m)
         } else {
             // Exit if there are no matches in the document
             return Ok(());
-        }
+        };
         self.update_highlighter();
         // Enter into the replace menu
         while !done {
@@ -236,14 +235,29 @@ impl Editor {
                 match (modifiers, code) {
                     // On escape key, exit
                     (KMod::NONE, KCode::Esc) => done = true,
-                    // On right key, move to the previous match, keeping note of what that match is
-                    (KMod::NONE, KCode::Left) => mtch = self.prev_match(&target).unwrap_or(mtch),
                     // On left key, move to the next match, keeping note of what that match is
-                    (KMod::NONE, KCode::Right) => mtch = self.next_match(&target, 1).unwrap_or(mtch),
+                    (KMod::NONE, KCode::Left) => {
+                        if let Some(previous) = self.prev_match(&target) {
+                            mtch = Some(previous);
+                        }
+                    }
+                    // On right key, move to the previous match, keeping note of what that match is
+                    (KMod::NONE, KCode::Right) => {
+                        if let Some(next) = self.next_match(&target, 1) {
+                            mtch = Some(next);
+                        }
+                    }
                     // On return key, perform replacement
-                    (KMod::NONE, KCode::Enter) => self.do_replace(&into, &mtch)?,
+                    (KMod::NONE, KCode::Enter) => {
+                        if let Some(text) = mtch.take() {
+                            self.do_replace(&into, &text)?;
+                        }
+                    }
                     // On tab key, replace all instances within the document
-                    (KMod::NONE, KCode::Tab) => self.do_replace_all(&target, &into),
+                    (KMod::NONE, KCode::Tab) => {
+                        self.do_replace_all(&target, &into);
+                        mtch = None;
+                    }
                     _ => (),
                 }
             }
@@ -257,10 +271,13 @@ impl Editor {
     /// Replace an instance in a document
     fn do_replace(&mut self, into: &str, text: &str) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            let loc = doc.char_loc();
+            if loc != doc.selection_loc_bound().0 || doc.selection_text() != text {
+                return Ok(());
+            }
             // Commit events to event manager (for undo / redo)
             doc.commit();
             // Do the replacement
-            let loc = doc.char_loc();
             doc.replace(loc, text, into)?;
             doc.move_to(&loc);
             // Update syntax highlighter
