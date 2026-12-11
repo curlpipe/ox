@@ -151,9 +151,10 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
         let stdin = cli::get_stdin();
         let mut holder = ged!(mut &editor);
         holder.blank()?;
-        let this_doc = holder.doc_len().saturating_sub(1);
         let current_ptr = holder.ptr.clone();
-        let file = &mut holder.files.get_atom_mut(current_ptr).unwrap().0[this_doc];
+        let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
+        let this_doc = (*current + 1).min(tabs.len() - 1);
+        let file = &mut tabs[this_doc];
         let doc = &mut file.doc;
         doc.exe(Event::Insert(Loc { x: 0, y: 0 }, stdin))?;
         doc.load_to(doc.size.h);
@@ -186,6 +187,13 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
         let event = wait_for_event(&editor, &lua)?;
 
         // Handle the event
+        {
+            let mut editor = ged!(mut &editor);
+            let macros = &mut editor.macro_man;
+            // A macro command can discard its invoking key and any prompt input.
+            macros.event_start = Some(macros.sequence.len());
+            macros.register(event.clone());
+        }
         let original_loc = ged!(&editor)
             .try_doc()
             .map(Document::char_loc)
@@ -210,6 +218,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
             run_editor_command(&editor, &command, &lua);
         }
         ged!(mut &editor).command = None;
+        ged!(mut &editor).macro_man.event_start = None;
     }
 
     // Run any plugin cleanup operations

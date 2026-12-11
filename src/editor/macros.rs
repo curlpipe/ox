@@ -1,5 +1,5 @@
 /// Tools for recording and playing back macros for bulk editing
-use crossterm::event::{Event as CEvent, KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::Event as CEvent;
 
 /// Macro manager struct
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -10,6 +10,7 @@ pub struct MacroMan {
     pub ptr: usize,
     pub just_completed: bool,
     pub reps: usize,
+    pub event_start: Option<usize>,
 }
 
 impl MacroMan {
@@ -24,6 +25,13 @@ impl MacroMan {
 
     /// Activate recording
     pub fn record(&mut self) {
+        if self.recording {
+            self.discard_invocation();
+            return;
+        }
+        if self.playing {
+            return;
+        }
         self.just_completed = false;
         self.sequence.clear();
         self.recording = true;
@@ -31,17 +39,27 @@ impl MacroMan {
 
     /// Stop recording
     pub fn finish(&mut self) {
+        if self.recording {
+            self.discard_invocation();
+        }
         self.just_completed = false;
         self.recording = false;
-        self.remove_macro_calls();
     }
 
     /// Activate macro
-    pub fn play(&mut self, reps: usize) {
+    pub fn play(&mut self, reps: usize) -> bool {
+        if self.recording {
+            self.discard_invocation();
+            return false;
+        }
+        if reps == 0 || self.sequence.is_empty() || self.playing {
+            return false;
+        }
         self.reps = reps;
         self.just_completed = false;
         self.playing = true;
         self.ptr = 0;
+        true
     }
 
     /// Get next event from macro man
@@ -62,15 +80,10 @@ impl MacroMan {
         }
     }
 
-    /// Remove the stop key binding from being included
-    pub fn remove_macro_calls(&mut self) {
-        if let Some(CEvent::Key(KeyEvent {
-            modifiers: KeyModifiers::CONTROL,
-            code: KeyCode::Esc,
-            ..
-        })) = self.sequence.last()
-        {
-            self.sequence.pop();
+    /// Drop the key or command that invoked a macro operation while recording.
+    fn discard_invocation(&mut self) {
+        if let Some(start) = self.event_start {
+            self.sequence.truncate(start);
         }
     }
 }

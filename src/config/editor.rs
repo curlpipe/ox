@@ -524,6 +524,14 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
+        methods.add_method("is_word_character", |_, _, text: String| {
+            static WORD_CHARACTER: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"^[\p{Alphabetic}\p{Mark}\p{Number}_]$")
+                        .expect("valid word-character regex")
+                });
+            Ok(WORD_CHARACTER.is_match(&text))
+        });
         methods.add_method("get_character_at", |_, editor, (x, y): (usize, usize)| {
             if let Some(doc) = editor.try_doc() {
                 let y = y.saturating_sub(1);
@@ -956,10 +964,10 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("macro_play", |_, editor, times: usize| {
-            editor.macro_man.finish();
-            editor.macro_man.play(times);
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.commit();
+            if editor.macro_man.play(times) {
+                if let Some(doc) = editor.try_doc_mut() {
+                    doc.commit();
+                }
             }
             Ok(())
         });

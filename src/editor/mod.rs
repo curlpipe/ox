@@ -442,11 +442,6 @@ impl Editor {
         &mut self.files.get_atom_mut(self.ptr.clone()).unwrap().0[idx].doc
     }
 
-    /// Gets the number of documents currently open
-    pub fn doc_len(&mut self) -> usize {
-        self.files.get_atom(self.ptr.clone()).unwrap().0.len()
-    }
-
     /// Load the configuration values
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
         let source = Config::get_user_provided_config(path);
@@ -492,8 +487,6 @@ impl Editor {
 
     /// Handle event
     pub fn handle_event(&mut self, lua: &Lua, event: CEvent) -> Result<()> {
-        // Register this event for macro purposes
-        self.macro_man.register(event.clone());
         // Determine if a rerender is needed
         self.needs_rerender = match event {
             CEvent::Mouse(event) => event.kind != MouseEventKind::Moved,

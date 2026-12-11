@@ -503,20 +503,22 @@ impl Editor {
         let mut length = 0;
         let mut offset = 0;
         let tab_line = config!(self.config, tab_line);
+        let separator_width = usize::from(tab_line.separators);
+        let tab_width = config!(self.config, document).tab_width;
         let doc_idx = self
             .files
             .get_atom(ptr.to_owned())
             .map_or(0, |(_, doc_idx)| doc_idx);
         for (c, file) in self.files.get_all(ptr.to_vec()).iter().enumerate() {
             let render = tab_line.render(lua, file, &mut self.feedback);
-            length += width(&render, 4) + 1;
+            length += width(&render, tab_width) + separator_width;
             headers.push(render);
             if c == doc_idx {
                 idx = headers.len().saturating_sub(1);
             }
-            while c == doc_idx && length >= w && headers.len() > 1 {
-                headers.remove(0);
-                length = length.saturating_sub(width(&headers[0], 4) + 1);
+            while c == doc_idx && length > w && headers.len() > 1 {
+                let removed = headers.remove(0);
+                length -= width(&removed, tab_width) + separator_width;
                 idx = headers.len().saturating_sub(1);
                 offset += 1;
             }

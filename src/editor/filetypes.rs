@@ -25,7 +25,7 @@ impl From<String> for Modeline {
 
 impl Modeline {
     fn matches(&self, line: &str) -> bool {
-        let regex = self.regex.get_or_init(|| Regex::new(&format!("^{}\\s*$", self.pattern)).ok());
+        let regex = self.regex.get_or_init(|| Regex::new(&format!("^(?:{})\\s*$", self.pattern)).ok());
         match regex {
             Some(regex) => regex.is_match(line),
             None => false,

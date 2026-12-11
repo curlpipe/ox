@@ -1,11 +1,20 @@
 --[[
-Bracket Pairs v0.8
+Bracket Pairs v0.9
 
 Automatically insert and delete brackets and quotes where appropriate
 Also helps when you want to pad out brackets and quotes with whitespace
 ]]--
 
 autopairs = {}
+
+local has_word_check, word_check = pcall(function() return editor.is_word_character end)
+
+local function is_word_character(ch)
+    if has_word_check and word_check then
+        return word_check(editor, ch)
+    end
+    return ch:match("[%w_]") ~= nil
+end
 
 -- The following pairs are in the form [start of pair][end of pair]
 autopairs.pairings = {
@@ -86,7 +95,7 @@ for i, str in ipairs(autopairs.pairings) do
             if editor:get_character_at(x, y) == end_pair then
                 -- The user typed an existing closer. Keep the cursor past it.
                 editor:remove_at(x, y)
-            elseif start_pair ~= "'" or x < 2 or not editor:get_character_at(x - 2, y):match("[%w_]") then
+            elseif start_pair ~= "'" or x < 2 or not is_word_character(editor:get_character_at(x - 2, y)) then
                 editor:insert(end_pair)
                 editor:move_left()
             end

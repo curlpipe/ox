@@ -5,6 +5,16 @@ for _, path in ipairs(plugins) do
 end
 merge_event_mapping()
 
+-- Windows reserves Ctrl+Esc for the Start menu.
+if path_sep == "\\" and not global_event_mapping.f8 then
+    global_event_mapping.f8 = {function()
+        if editor.macro_recording then
+            editor:macro_record_stop()
+            editor:display_info("Macro recorded")
+        end
+    end}
+end
+
 -- Function to remap keys if necessary
 function remap_keys(from, to)
     local has_name = global_event_mapping[from] ~= nil
