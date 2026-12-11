@@ -64,13 +64,13 @@ impl Editor {
                     (KMod::NONE, KCode::Backspace) => {
                         target.pop();
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target, 1);
+                        self.next_match(&target, 0);
                     }
                     // Add to the input string if the user presses a character
                     (KMod::NONE | KMod::SHIFT, KCode::Char(c)) => {
                         target.push(c);
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target, 1);
+                        self.next_match(&target, 0);
                     }
                     _ => (),
                 }

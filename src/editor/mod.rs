@@ -288,14 +288,26 @@ impl Editor {
     pub fn save_as(&mut self) -> Result<()> {
         if self.try_doc().is_some() {
             let file_name = self.prompt("Save as")?;
-            self.try_doc_mut().unwrap().save_as(&file_name)?;
-            // If this file is currently unnamed, give it a name, syntax highlighting and a type
-            if self.try_doc().unwrap().file_name.is_none() {
+            let doc = self.try_doc().unwrap();
+            let unnamed = doc.file_name.is_none();
+            doc.save_new(&file_name)?;
+            let switch = if unnamed {
+                true
+            } else {
+                match self.prompt("File saved. Continue editing the new file? [y/N]") {
+                    Ok(answer) => answer.trim().eq_ignore_ascii_case("y")
+                        || answer.trim().eq_ignore_ascii_case("yes"),
+                    Err(OxError::Cancelled) => false,
+                    Err(err) => return Err(err),
+                }
+            };
+            if switch {
+                let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
                 let tab_width = config!(self.config, document).tab_width;
                 if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
                     let file = files.get_mut(*ptr).unwrap();
                     // Set the file name
-                    file.doc.file_name = Some(file_name.clone());
+                    file.doc.file_name = Some(path);
                     // Update the file type
                     file.file_type = config!(self.config, document)
                         .file_types
@@ -313,6 +325,7 @@ impl Editor {
                     file.doc.event_mgmt.force_not_with_disk = false;
                     file.doc.event_mgmt.disk_write(&file.doc.take_snapshot());
                 }
+                self.update_cwd();
             }
             // Commit events to event manager (for undo / redo)
             self.try_doc_mut().unwrap().commit();
@@ -324,15 +337,16 @@ impl Editor {
 
     /// Save all the open documents to the disk
     pub fn save_all(&mut self) -> Result<()> {
-        if let Some((files, _)) = self.files.get_atom_mut(self.ptr.clone()) {
-            for file in files {
-                if file.doc.info.read_only {
-                    continue;
+        let mut first_error = None;
+        self.files.for_each_file_mut(&mut |file| {
+            if !file.doc.info.read_only {
+                if let Err(err) = file.doc.save() {
+                    first_error.get_or_insert(err);
                 }
-                file.doc.save()?;
-                // Commit events to event manager (for undo / redo)
-                file.doc.commit();
             }
+        });
+        if let Some(err) = first_error {
+            return Err(err.into());
         }
         self.feedback = Feedback::Info("Saved documents".to_string());
         Ok(())

@@ -104,14 +104,21 @@ impl Document {
     /// Returns an error if the file fails to write, due to permissions
     /// or character set issues.
     pub fn save_as(&self, file_name: &str) -> Result<()> {
-        if self.info.read_only {
-            Err(Error::ReadOnlyFile)
-        } else {
-            let mut writer = BufWriter::new(File::create(file_name)?);
-            self.file.write_to(&mut writer)?;
-            writer.flush()?;
-            Ok(())
-        }
+        self.ensure_writable()?;
+        self.write_file(File::create(file_name)?)
+    }
+
+    /// Save to a new file, failing if the destination already exists.
+    pub fn save_new(&self, file_name: &str) -> Result<()> {
+        self.ensure_writable()?;
+        self.write_file(File::create_new(file_name)?)
+    }
+
+    fn write_file(&self, file: File) -> Result<()> {
+        let mut writer = BufWriter::new(file);
+        self.file.write_to(&mut writer)?;
+        writer.flush()?;
+        Ok(())
     }
 
     /// Prepare the line text and character-width caches up to an exclusive index.

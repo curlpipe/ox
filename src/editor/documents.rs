@@ -172,6 +172,23 @@ impl FileLayout {
         }
     }
 
+    /// Apply an operation to every open document, including other panes.
+    pub fn for_each_file_mut(&mut self, apply: &mut impl FnMut(&mut FileContainer)) {
+        match self {
+            Self::Atom(files, _) => {
+                for file in files {
+                    apply(file);
+                }
+            }
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
+                for (layout, _) in layouts {
+                    layout.for_each_file_mut(apply);
+                }
+            }
+            Self::None | Self::FileTree | Self::Terminal(_) => (),
+        }
+    }
+
     /// Find a file container location from it's path
     pub fn find(&self, idx: Vec<usize>, path: &str) -> Option<(Vec<usize>, usize)> {
         match self {
