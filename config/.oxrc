@@ -61,14 +61,15 @@ event_mapping = {
         editor:cancel_selection()
     end,
     ["shift_home"] = function()
-        local n_moves = editor.cursor.x
-        for i = 1, n_moves do
+        while editor.cursor and editor.cursor.x > 0 do
             editor:select_left()
         end
     end,
     ["shift_end"] = function()
-        local n_moves = #editor:get_line() - editor.cursor.x
-        for i = 1, n_moves do
+        local line = editor:get_line()
+        if not line then return end
+        local length = utf8.len(line)
+        while editor.cursor.x < length do
             editor:select_right()
         end
     end,
@@ -224,7 +225,7 @@ event_mapping = {
         if single then
             -- move single line
             editor:move_line_up()
-            autoindent:fix_indent()
+            if autoindent then autoindent:fix_indent() end
         else
             -- move an entire selection
             if cursor.y > select.y then
@@ -250,7 +251,7 @@ event_mapping = {
         if single then
             -- move single line
             editor:move_line_down()
-            autoindent:fix_indent()
+            if autoindent then autoindent:fix_indent() end
         else
             -- move an entire selection
             if cursor.y > select.y then
@@ -272,6 +273,9 @@ event_mapping = {
         editor:remove_word()
     end,
     ["ctrl_f5"] = function()
+        if shell.is_windows then
+            return editor:display_error("Running files in a terminal split is unavailable on Windows")
+        end
         editor:run_file()
     end,
     -- Macros
@@ -330,6 +334,19 @@ commands = {
     end,
     ["split"] = function(arguments)
         local file = arguments[2]
+        local direction = arguments[1]
+        if direction == "left" or direction == "right" or direction == "up" or direction == "down" then
+            if not file or file == "" then
+                return editor:display_error("Usage: split " .. direction .. " <file>")
+            end
+            if shell.is_windows and (file == "terminal" or file == "term") then
+                return editor:display_error("Terminal splits are unavailable on Windows")
+            end
+        elseif direction == "grow" or direction == "shrink" then
+            if file ~= "width" and file ~= "height" then
+                return editor:display_error("Usage: split " .. direction .. " <width|height> [amount]")
+            end
+        end
         local result = false
         if arguments[1] == "left" then
             if arguments[2] == "terminal" or arguments[2] == "term" then
@@ -387,13 +404,17 @@ commands = {
     ["macro"] = function(arguments)
         if arguments[1] == "record" then
             editor:macro_record_start()
-            editor:display_info("Recording macro, press ctrl+esc to stop")
+            local stop_key = shell.is_windows and "F8" or "Ctrl+Esc"
+            editor:display_info("Recording macro, press " .. stop_key .. " to stop")
         elseif arguments[1] == "play" then
             local reps
             if arguments[2] == nil then
                 reps = 1
             else
-                reps = tonumber(arguments[2])
+                reps = math.tointeger(tonumber(arguments[2]))
+                if not reps or reps < 0 then
+                    return editor:display_error("Macro repeat count must be a non-negative integer")
+                end
             end
             editor:macro_play(reps)
         else

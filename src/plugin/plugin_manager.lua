@@ -2,6 +2,16 @@
 
 plugin_manager = {}
 
+local function config_path()
+    return editor and editor.config_path or home .. "/.oxrc"
+end
+
+-- Recognise both quoting styles for load_plugin calls, including indented calls.
+local function loads_plugin(line, plugin)
+    local _, filename = line:match("^%s*load_plugin%(%s*(['\"])(.-)%1%s*%)")
+    return filename == plugin .. ".lua"
+end
+
 -- Install a plug-in
 function plugin_manager:install(plugin)
     -- Check if downloaded / in config
@@ -39,14 +49,14 @@ function plugin_manager:install(plugin)
         end
     end
     -- Do the installing
-    if do_download then 
+    if do_download then
         local result = plugin_manager:download_plugin(plugin)
         if result ~= nil then
             editor:display_error(result)
             return true
         end
     end
-    if do_enabling then 
+    if do_enabling then
         local result = plugin_manager:append_to_config(plugin)
         if result ~= nil then
             editor:display_error(result)
@@ -96,11 +106,11 @@ function plugin_manager:status()
     local list = ""
     for _, v in ipairs(builtins) do
         count = count + 1
-        list = list .. v:match("(.+).lua$") .. " "
+        list = list .. (v:match("(.+)%.lua$") or v) .. " "
     end
     for _, v in ipairs(plugins) do
         count = count + 1
-        list = list .. v:match("^.+[\\/](.+).lua$") .. " "
+        list = list .. (v:match("([^/\\]+)%.lua$") or v) .. " "
     end
     editor:display_info(tostring(count) .. " plug-ins installed: " .. list)
 end
@@ -134,35 +144,41 @@ function plugin_manager:download_plugin(plugin)
     if resp == "404: Not Found" then
         return "Plug-in not found in repository"
     end
+    if type(resp) ~= "string" or resp:match("^%s*$") or not load(resp, plugin, "t") then
+        return "Download for " .. plugin .. " did not contain a valid Lua script"
+    end
     -- Find the path to download it to
     local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Create the plug-in directory if it doesn't already exist
-    if not dir_exists(plugin_path) then
+    local directory = path:match("^(.*)/[^/]+$")
+    if not dir_exists(directory) then
         local command
-        if package.config.sub(1,1) == '\\' then
-            command = "mkdir " .. plugin_path
+        if path_sep == '\\' then
+            command = 'mkdir "' .. directory .. '"'
         else
-            command = "mkdir -p " .. plugin_path
+            command = "mkdir -p '" .. directory:gsub("'", "'\\''") .. "'"
         end
         if shell:run(command) ~= 0 then
-            return "Failed to make directory at " .. plugin_path
+            return "Failed to make directory at " .. directory
         end
     end
     -- Write it to a file
-    file = io.open(path, "w")
+    local file, err = io.open(path, "w")
     if not file then
-        return "Failed to write to " .. path
+        return "Could not open " .. path .. ": " .. err
     end
-    file:write(resp)
-    file:close()
+    local written, write_error = file:write(resp)
+    local closed, close_error = file:close()
+    if not written or not closed then
+        return "Could not write " .. path .. ": " .. (write_error or close_error)
+    end
     return nil
 end
 
 -- Remove a plug-in from the configuration directory
 function plugin_manager:remove_plugin(plugin)
     -- Obtain the path
-    local path = package.config:sub(1,1) == '\\' and home .. "/ox" or home .. "/.config/ox"
-    path = path .. "/" .. plugin .. ".lua"
+    local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Remove the file
     local success, err = os.remove(path)
     if not success then
@@ -175,15 +191,13 @@ end
 -- Verify whether the plug-in is being imported in the configuration file
 function plugin_manager:plugin_in_config(plugin)
     -- Find the configuration file path
-    local path = home .. "/.oxrc"
+    local path = config_path()
     -- Open the document
     local file = io.open(path, "r")
     if not file then return false end
     -- Check each line to see whether it is being loaded
     for line in file:lines() do
-        local pattern1 = '^load_plugin%("' .. plugin .. '.lua"%)'
-        local pattern2 = "^load_plugin%('" .. plugin .. ".lua'%)"
-        if line:match(pattern1) or line:match(pattern2) then
+        if loads_plugin(line, plugin) then
             file:close()
             return true
         end
@@ -194,20 +208,23 @@ end
 
 -- Append the plug-in import code to the configuration file so it is loaded
 function plugin_manager:append_to_config(plugin)
-    local path = home .. "/.oxrc"
+    local path = config_path()
     local file = io.open(path, "a")
     if not file then
         return "Failed to open configuration file"
     end
-    file:write('load_plugin("' .. plugin .. '.lua")\n')
-    file:close()
+    local written, write_error = file:write('load_plugin("' .. plugin .. '.lua")\n')
+    local closed, close_error = file:close()
+    if not written or not closed then
+        return "Failed to write configuration file: " .. (write_error or close_error)
+    end
     return nil
 end
 
 -- Remove plug-in import code from the configuration file
 function plugin_manager:remove_from_config(plugin)
     -- Find the configuration file path
-    local path = home .. "/.oxrc"
+    local path = config_path()
     -- Open the configuration file
     local file = io.open(path, "r")
     if not file then
@@ -219,15 +236,19 @@ function plugin_manager:remove_from_config(plugin)
     end
     file:close()
     -- Run through each line and only write back the non-offending lines
-    local file = io.open(path, "w")
+    file = io.open(path, "w")
+    if not file then return "Failed to open configuration file for writing" end
     for _, line in ipairs(lines) do
-        local pattern1 = '^load_plugin%("' .. plugin .. '.lua"%)'
-        local pattern2 = "^load_plugin%('" .. plugin .. ".lua'%)"
-        if not line:match(pattern1) and not line:match(pattern2) then
-            file:write(line .. "\n")
+        if not loads_plugin(line, plugin) then
+            local written, err = file:write(line .. "\n")
+            if not written then
+                file:close()
+                return "Failed to write configuration file: " .. err
+            end
         end
     end
-    file:close()
+    local closed, err = file:close()
+    if not closed then return "Failed to close configuration file: " .. err end
     return nil
 end
 
@@ -258,8 +279,8 @@ function plugin_manager:latest_version(plugin)
     -- Download the plug-in's source
     local url = "https://raw.githubusercontent.com/curlpipe/ox/refs/heads/master/plugins/" .. plugin .. ".lua"
     local resp = http.get(url)
-    if resp == "404: Not Found" then return nil end
-    -- Attempt to find a version indicator in the first 10 lines of the file
+    if type(resp) ~= "string" or resp == "404: Not Found" then return nil end
+    -- Scan the remote source for its first version indicator.
     local version = nil
     for line in resp:gmatch("[^\r\n]+") do
         -- See if there is a match
@@ -273,6 +294,12 @@ function plugin_manager:latest_version(plugin)
 end
 
 commands["plugin"] = function(arguments)
+    if arguments[1] == "install" or arguments[1] == "uninstall" then
+        local name = arguments[2]
+        if not name or not (name:match("^[%w_-]+$") or name:match("^themes/[%w_-]+$")) then
+            return editor:display_error("Usage: plugin " .. arguments[1] .. " <name>")
+        end
+    end
     if arguments[1] == "install" then
         local result = plugin_manager:install(arguments[2])
         if not result then
@@ -287,12 +314,17 @@ commands["plugin"] = function(arguments)
         editor:display_info("Please wait whilst versions are checked...")
         editor:rerender_feedback_line()
         local outdated = {}
+        local unavailable = false
         for _, plugin in ipairs(plugins) do
             local name = plugin:match("([^/\\]+)%.lua$")
-            local local_copy = plugin_manager:local_version(name)
-            local latest_copy = plugin_manager:latest_version(name)
-            if local_copy ~= latest_copy then
-                table.insert(outdated, {name, local_copy, latest_copy})
+            if name then
+                local local_copy = plugin_manager:local_version(name)
+                local latest_copy = plugin_manager:latest_version(name)
+                if not latest_copy then
+                    unavailable = true
+                elseif local_copy ~= latest_copy then
+                    table.insert(outdated, {name, local_copy or "unknown", latest_copy})
+                end
             end
         end
         for _, data in ipairs(outdated) do
@@ -317,6 +349,12 @@ commands["plugin"] = function(arguments)
                 end
             end
         end
-        editor:display_info("Update check-up completed, you're all set")
+        if unavailable then
+            editor:display_warning("Could not check the latest version of some plug-ins")
+        else
+            editor:display_info("Update check-up completed, you're all set")
+        end
+    else
+        editor:display_error("Usage: plugin install | uninstall | status | update")
     end
 end

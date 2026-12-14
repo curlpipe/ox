@@ -97,7 +97,10 @@ Ready? Press the enter key to start Ox
 const PLUGIN_INSTALL: &str = r#"
 if not plugin_manager:plugin_downloaded('{name}') then
     print("Installing " .. '{name}')
-    plugin_manager:download_plugin('{name}')
+    local err = plugin_manager:download_plugin('{name}')
+    if err then
+        print("[WARNING] " .. err)
+    end
 end
 "#;
 
@@ -274,16 +277,21 @@ impl Assistant {
                 println!("{yellow}WARNING{reset}: config file already exists, it will be backed-up to ~/.oxrc-backup if you write");
             }
             let contents = result.to_config();
-            if Self::confirmation(
+            let wrote_config = Self::confirmation(
                 "Would you like to write the configuration file?",
                 because_no_config,
-            ) {
+            );
+            if wrote_config {
                 Self::write_config(&result.plugins, &contents, because_no_config)?;
             } else {
                 println!("Below is your newly generated configuration file:\n\n");
                 println!("{contents}");
             }
-            println!("{FINAL_WORDS}");
+            if !wrote_config {
+                println!("Press Enter to start Ox.");
+            } else {
+                println!("{FINAL_WORDS}");
+            }
             let _ = gets!();
         }
         Ok(())
@@ -313,6 +321,7 @@ impl Assistant {
         file.write_all(result.as_bytes())?;
         // Install plug-ins
         let lua = Lua::new();
+        super::register_process_output(&lua)?;
         lua.load("commands = {}").exec()?;
         lua.load(PLUGIN_BOOTSTRAP).exec()?;
         lua.load(PLUGIN_NETWORKING).exec()?;
@@ -434,6 +443,10 @@ impl Assistant {
         } else {
             Self::integer("How many spaces should make up 1 indent", 4)
         };
+        if result.tab_width == 0 {
+            result.tab_width = Self::default().tab_width;
+            println!("Tab width must be positive. Using the default of {}.", result.tab_width);
+        }
         Ok(())
     }
 

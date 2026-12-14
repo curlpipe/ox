@@ -1,5 +1,5 @@
 /// Tools for placing all information about open files into one place
-use crate::editor::{get_absolute_path, Editor, FileType};
+use crate::editor::{get_absolute_path, FileType};
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
 use crate::Loc;
@@ -140,28 +140,16 @@ impl FileLayout {
 
     /// Work out if a certain index on a certain line is empty
     pub fn is_empty_at(y: usize, x: usize, span: &Span) -> bool {
-        let line = Self::line(y, span);
-        !line.is_empty() && !line.iter().any(|(_, _, cols)| cols.contains(&x))
-    }
-
-    /// Update the sizes of documents
-    pub fn update_doc_sizes(&self, span: &Span, ed: &Editor) -> Vec<(Vec<usize>, usize, Size)> {
-        let mut result = vec![];
-        // For each atom
-        for (idx, rows, cols) in span {
-            if let Some((fcs, _)) = self.get_atom(idx.clone()) {
-                // For each document in this atom
-                for (doc, _) in fcs.iter().enumerate() {
-                    // Work out correct new document width
-                    let new_size = Size {
-                        h: rows.end.saturating_sub(rows.start + ed.push_down + 1),
-                        w: cols.end.saturating_sub(cols.start + ed.dent_for(idx, doc)),
-                    };
-                    result.push((idx.clone(), doc, new_size));
+        let mut row_exists = false;
+        for (_, rows, columns) in span {
+            if rows.contains(&y) {
+                if columns.contains(&x) {
+                    return false;
                 }
+                row_exists = true;
             }
         }
-        result
+        row_exists
     }
 
     /// Work out how many files are currently open
@@ -184,6 +172,23 @@ impl FileLayout {
         }
     }
 
+    /// Apply an operation to every open document, including other panes.
+    pub fn for_each_file_mut(&mut self, apply: &mut impl FnMut(&mut FileContainer)) {
+        match self {
+            Self::Atom(files, _) => {
+                for file in files {
+                    apply(file);
+                }
+            }
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
+                for (layout, _) in layouts {
+                    layout.for_each_file_mut(apply);
+                }
+            }
+            Self::None | Self::FileTree | Self::Terminal(_) => (),
+        }
+    }
+
     /// Find a file container location from it's path
     pub fn find(&self, idx: Vec<usize>, path: &str) -> Option<(Vec<usize>, usize)> {
         match self {
@@ -191,9 +196,12 @@ impl FileLayout {
             Self::Atom(containers, _) => {
                 // Scan this atom for any documents
                 for (ptr, container) in containers.iter().enumerate() {
-                    let file_path = container.doc.file_name.as_ref();
-                    let file_path = file_path.map(|f| get_absolute_path(f).unwrap_or_default());
-                    if file_path == Some(path.to_string()) {
+                    let Some(file_path) = container.doc.file_name.as_deref() else {
+                        continue;
+                    };
+                    let file_match = !path.is_empty() && file_path == path;
+                    let abs_match = get_absolute_path(file_path).unwrap_or_default() == path;
+                    if file_match || abs_match {
                         return Some((idx, ptr));
                     }
                 }
@@ -218,15 +226,7 @@ impl FileLayout {
     pub fn get_raw(&self, mut idx: Vec<usize>) -> Option<&FileLayout> {
         match self {
             Self::None | Self::Atom(_, _) | Self::FileTree | Self::Terminal(_) => Some(self),
-            Self::SideBySide(layouts) => {
-                if idx.is_empty() {
-                    Some(self)
-                } else {
-                    let subidx = idx.remove(0);
-                    layouts.get(subidx)?.0.get_raw(idx)
-                }
-            }
-            Self::TopToBottom(layouts) => {
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 if idx.is_empty() {
                     Some(self)
                 } else {
@@ -244,11 +244,7 @@ impl FileLayout {
         } else {
             match self {
                 Self::None | Self::Atom(_, _) | Self::FileTree | Self::Terminal(_) => Some(self),
-                Self::SideBySide(layouts) => {
-                    let subidx = idx.remove(0);
-                    layouts.get_mut(subidx)?.0.get_raw_mut(idx)
-                }
-                Self::TopToBottom(layouts) => {
+                Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                     let subidx = idx.remove(0);
                     layouts.get_mut(subidx)?.0.get_raw_mut(idx)
                 }
@@ -276,11 +272,7 @@ impl FileLayout {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => None,
             Self::Atom(containers, ptr) => Some((containers, *ptr)),
-            Self::SideBySide(layouts) => {
-                let subidx = idx.remove(0);
-                layouts.get(subidx)?.0.get_atom(idx)
-            }
-            Self::TopToBottom(layouts) => {
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts.get(subidx)?.0.get_atom(idx)
             }
@@ -294,12 +286,8 @@ impl FileLayout {
     ) -> Option<(&mut Vec<FileContainer>, &mut usize)> {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => None,
-            Self::Atom(ref mut containers, ref mut ptr) => Some((containers, ptr)),
-            Self::SideBySide(layouts) => {
-                let subidx = idx.remove(0);
-                layouts.get_mut(subidx)?.0.get_atom_mut(idx)
-            }
-            Self::TopToBottom(layouts) => {
+            Self::Atom(containers, ptr) => Some((containers, ptr)),
+            Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts.get_mut(subidx)?.0.get_atom_mut(idx)
             }
@@ -327,7 +315,7 @@ impl FileLayout {
     pub fn move_to(&mut self, mut idx: Vec<usize>, ptr: usize) {
         match self {
             Self::None | Self::FileTree | Self::Terminal(_) => (),
-            Self::Atom(_, ref mut old_ptr) => *old_ptr = ptr,
+            Self::Atom(_, old_ptr) => *old_ptr = ptr,
             Self::SideBySide(layouts) | Self::TopToBottom(layouts) => {
                 let subidx = idx.remove(0);
                 layouts[subidx].0.move_to(idx, ptr);

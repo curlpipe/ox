@@ -1,8 +1,8 @@
 [package]
 name = "kaolinite"
-version = "0.10.0"
+version = "0.11.0"
 authors = ["curlpipe <11898833+curlpipe@users.noreply.github.com>"]
-edition = "2021"
+edition = "2024"
 license = "MIT"
 description = "A crate to assist in the creation of TUI text editors."
 repository = "https://github.com/curlpipe/kaolinite"
@@ -15,6 +15,7 @@ categories = ["text-processing"]
 error_set = "0.7"
 regex = "1"
 ropey = "1.6.1"
+smallvec = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]

@@ -3,6 +3,7 @@ use crate::cli::VERSION;
 #[cfg(not(target_os = "windows"))]
 use crate::config::runner::RunCommand;
 use crate::editor::{Editor, FileContainer, FileLayout};
+use crate::error::OxError;
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
 use crate::ui::Feedback;
@@ -95,6 +96,7 @@ impl LuaUserData for Editor {
             }
         });
         fields.add_field_method_get("cwd", |_, _| Ok(get_cwd()));
+        fields.add_field_method_get("config_path", |_, editor| Ok(editor.config_path.clone()));
         fields.add_field_method_get("macro_recording", |_, editor| {
             Ok(editor.macro_man.recording)
         });
@@ -117,7 +119,13 @@ impl LuaUserData for Editor {
             let path = editor.config_path.clone();
             if editor.load_config(&path, lua).is_some() {
                 editor.feedback = Feedback::Error("Failed to reload config".to_string());
+                return Ok(());
             }
+            // Rebuild the listeners and restore the manager command after config resets commands.
+            let result = lua.load(PLUGIN_RUN).exec();
+            crate::handle_lua_error("plugins", result, &mut editor.feedback);
+            editor.load_file_types(lua);
+            lua.load(PLUGIN_MANAGER).exec()?;
             Ok(())
         });
         methods.add_method_mut("reload_plugins", |lua, editor, ()| {
@@ -132,6 +140,7 @@ impl LuaUserData for Editor {
             }
             // Run plug-ins
             let _ = lua.load(PLUGIN_RUN).exec();
+            editor.load_file_types(lua);
             // Attach plugin manager
             let _ = lua.load(PLUGIN_MANAGER).exec();
             Ok(())
@@ -150,11 +159,16 @@ impl LuaUserData for Editor {
             Ok(())
         });
         // Prompt the user
-        methods.add_method_mut("prompt", |_, editor, question: String| {
-            Ok(editor
-                .prompt(question)
-                .unwrap_or_else(|_| "error".to_string()))
-        });
+        methods.add_method_mut(
+            "prompt",
+            |_, editor, (question, nil_on_cancel): (String, Option<bool>)| {
+                match editor.prompt(question) {
+                    Ok(input) => Ok(Some(input)),
+                    Err(OxError::Cancelled) if nil_on_cancel == Some(true) => Ok(None),
+                    Err(_) => Ok(Some("error".to_string())),
+                }
+            },
+        );
         // Edit commands (relative)
         methods.add_method_mut("insert", |_, editor, text: String| {
             editor.plugin_active = true;
@@ -196,10 +210,21 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("remove_word", |_, editor, ()| {
             if let Some(doc) = editor.try_doc_mut() {
-                let _ = doc.delete_word();
+                if doc.info.read_only {
+                    return Ok(());
+                }
+                let had_selection = !doc.is_selection_empty();
+                if let Err(error) = doc.delete_word() {
+                    editor.feedback = Feedback::Error(error.to_string());
+                    return Ok(());
+                }
                 let y = doc.loc().y;
-                editor.update_highlighter();
-                editor.hl_edit(y);
+                if had_selection {
+                    editor.reload_highlight();
+                } else {
+                    editor.update_highlighter();
+                    editor.hl_edit(y);
+                }
             }
             Ok(())
         });
@@ -358,19 +383,19 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("cut", |_, editor, ()| {
             editor.plugin_active = true;
-            if let Err(err) = editor.cut() {
-                editor.feedback = Feedback::Error(err.to_string());
-            } else {
-                editor.feedback = Feedback::Info("Text cut to clipboard".to_owned());
+            match editor.cut() {
+                Ok(true) => editor.feedback = Feedback::Info("Text cut to clipboard".to_owned()),
+                Ok(false) => (),
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
             }
             editor.plugin_active = false;
             Ok(())
         });
         methods.add_method_mut("copy", |_, editor, ()| {
-            if let Err(err) = editor.copy() {
-                editor.feedback = Feedback::Error(err.to_string());
-            } else {
-                editor.feedback = Feedback::Info("Text copied to clipboard".to_owned());
+            match editor.copy() {
+                Ok(true) => editor.feedback = Feedback::Info("Text copied to clipboard".to_owned()),
+                Ok(false) => (),
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
             }
             Ok(())
         });
@@ -378,7 +403,12 @@ impl LuaUserData for Editor {
         methods.add_method_mut(
             "insert_at",
             |_, editor, (text, x, y): (String, usize, usize)| {
-                if editor.try_doc().is_some() {
+                if let Some(doc) = editor.try_doc() {
+                    if y == 0 || (doc.out_of_range(x, y - 1).is_err()
+                        && !(x == 0 && y - 1 == doc.len_lines())) {
+                        editor.feedback = Feedback::Error("Insert position is out of range".into());
+                        return Ok(());
+                    }
                     editor.plugin_active = true;
                     let y = y.saturating_sub(1);
                     let location = editor.try_doc().unwrap().char_loc();
@@ -400,7 +430,11 @@ impl LuaUserData for Editor {
             },
         );
         methods.add_method_mut("remove_at", |_, editor, (x, y): (usize, usize)| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || doc.out_of_range(x, y - 1).is_err() {
+                    editor.feedback = Feedback::Error("Remove position is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -419,7 +453,11 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("insert_line_at", |_, editor, (text, y): (String, usize)| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || y - 1 > doc.len_lines() {
+                    editor.feedback = Feedback::Error("Insert row is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -450,7 +488,11 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("remove_line_at", |_, editor, y: usize| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || y - 1 >= doc.len_lines() {
+                    editor.feedback = Feedback::Error("Remove row is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -464,11 +506,28 @@ impl LuaUserData for Editor {
             }
             Ok(())
         });
-        methods.add_method_mut("get", |_, editor, ()| {
-            if let Some(doc) = editor.try_doc_mut() {
-                let lines = doc.len_lines();
-                doc.load_to(lines);
-                let contents = doc.lines.join("\n");
+        methods.add_method("get", |_, editor, ()| {
+            if let Some(doc) = editor.try_doc() {
+                let cached = doc.lines.len();
+                let remaining = doc.len_lines().saturating_sub(cached);
+                if remaining == 0 {
+                    return Ok(Some(doc.lines.join("\n")));
+                }
+                // Match the LF-joined text without filling the line and width caches.
+                let mut contents = String::with_capacity(doc.file.len_bytes());
+                for (index, line) in doc.lines.iter().enumerate() {
+                    if index != 0 {
+                        contents.push('\n');
+                    }
+                    contents.push_str(line);
+                }
+                for (index, line) in (cached..).zip(doc.file.lines_at(cached)).take(remaining) {
+                    if index != 0 {
+                        contents.push('\n');
+                    }
+                    let text = std::borrow::Cow::from(line);
+                    contents.push_str(kaolinite::utils::split_line_ending(&text).0);
+                }
                 Ok(Some(contents))
             } else {
                 Ok(None)
@@ -489,17 +548,23 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        methods.add_method_mut("get_character_at", |_, editor, (x, y): (usize, usize)| {
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.load_to(y);
+        methods.add_method("is_word_character", |_, _, text: String| {
+            static WORD_CHARACTER: std::sync::LazyLock<regex::Regex> =
+                std::sync::LazyLock::new(|| {
+                    regex::Regex::new(r"^[\p{Alphabetic}\p{Mark}\p{Number}_]$")
+                        .expect("valid word-character regex")
+                });
+            Ok(WORD_CHARACTER.is_match(&text))
+        });
+        methods.add_method("get_character_at", |_, editor, (x, y): (usize, usize)| {
+            if let Some(doc) = editor.try_doc() {
                 let y = y.saturating_sub(1);
                 let ch = doc
-                    .line(y)
+                    .read_line(y)
                     .unwrap_or_default()
                     .chars()
                     .nth(x)
                     .map_or_else(String::new, |ch| ch.to_string());
-                editor.update_highlighter();
                 Ok(Some(ch))
             } else {
                 Ok(None)
@@ -514,16 +579,19 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        methods.add_method_mut("get_line_at", |_, editor, y: usize| {
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.load_to(y);
+        methods.add_method("get_line_at", |_, editor, y: usize| {
+            if let Some(doc) = editor.try_doc() {
                 let y = y.saturating_sub(1);
-                let line = doc.line(y).unwrap_or_default();
-                editor.update_highlighter();
+                let line = doc.read_line(y).unwrap_or_default().into_owned();
                 Ok(Some(line))
             } else {
                 Ok(None)
             }
+        });
+        methods.add_method("absolute_path", |_, _, path: String| {
+            Ok(get_absolute_path(&path).or_else(|| {
+                std::path::absolute(path).ok().map(|path| path.to_string_lossy().into_owned())
+            }))
         });
         // Document management
         methods.add_method_mut("previous_tab", |_, editor, ()| {
@@ -589,6 +657,7 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("commit", |_, editor, ()| {
+            if editor.macro_man.playing { return Ok(()); }
             if let Some(doc) = editor.try_doc_mut() {
                 doc.commit();
             }
@@ -596,6 +665,7 @@ impl LuaUserData for Editor {
         });
         // Split management
         methods.add_method_mut("open_split_up", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -608,6 +678,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_down", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -620,6 +691,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_left", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -632,6 +704,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_right", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -722,7 +795,7 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("move_next_match", |_, editor, query: String| {
-            editor.next_match(&query);
+            editor.next_match(&query, 1);
             if let Some(doc) = editor.try_doc_mut() {
                 doc.cancel_selection();
             }
@@ -925,10 +998,10 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("macro_play", |_, editor, times: usize| {
-            editor.macro_man.finish();
-            editor.macro_man.play(times);
-            if let Some(doc) = editor.try_doc_mut() {
-                doc.commit();
+            if editor.macro_man.play(times) {
+                if let Some(doc) = editor.try_doc_mut() {
+                    doc.commit();
+                }
             }
             Ok(())
         });

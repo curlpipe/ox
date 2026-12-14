@@ -31,7 +31,7 @@ impl TaskManager {
                     // Re-load the task
                     task.remaining = task.delay;
                 } else {
-                    // Condemn the task to decrementing forever
+                    // Mark one-shot tasks as inactive.
                     task.remaining = -1;
                 }
             }
@@ -40,9 +40,7 @@ impl TaskManager {
 
     /// Obtain a list of functions to execute (and remove them from the execution list)
     pub fn execution_list(&mut self) -> Vec<String> {
-        let mut new = vec![];
-        std::mem::swap(&mut self.to_execute, &mut new);
-        new
+        std::mem::take(&mut self.to_execute)
     }
 
     /// Define a new task

@@ -1,5 +1,5 @@
 --[[
-Typing Speed v0.1
+Typing Speed v0.2
 
 Lets you know of your typing speed as you type
 --]]
@@ -11,7 +11,7 @@ typing_speed = {
 }
 
 event_mapping["space"] = function()
-    if #typing_speed.time_between_words > 10 then
+    if #typing_speed.time_between_words >= 10 then
         typing_speed:pop()
     end
     local current = os.date("*t")
@@ -25,9 +25,7 @@ function typing_speed:push(value)
 end
 
 function typing_speed:pop()
-    local result = table[1]
-    table.remove(self.time_between_words, 1)
-    return result
+    return table.remove(self.time_between_words, 1)
 end
 
 function typing_speed_show()
@@ -41,9 +39,6 @@ function typing_speed_show()
     if count > 0 then
         avg = sum / count
     end
-    local wpm = 60 / avg
-    if count <= 0 then
-        wpm = 0
-    end
+    local wpm = avg > 0 and 60 / avg or 0
     return tostring(math.floor(wpm + 0.5)) .. " wpm"
 end

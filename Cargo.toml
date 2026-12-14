@@ -6,11 +6,10 @@ members = [
 
 [package]
 name = "ox"
-version = "0.7.7"
-edition = "2021"
-authors = ["Curlpipe <11898833+curlpipe@users.noreply.github.com>"]
+version = "0.8.0"
+edition = "2024"
+authors = ["curlpipe <11898833+curlpipe@users.noreply.github.com>"]
 description = "A simple but flexible text editor."
-homepage = "https://github.com/curlpipe/ox"
 repository = "https://github.com/curlpipe/ox"
 readme = "README.md"
 include = ["src/*.rs", "Cargo.toml", "config/.oxrc"]
@@ -40,8 +39,12 @@ kaolinite = { path = "./kaolinite" }
 mlua = { version = "0.10", features = ["lua54", "vendored"] }
 error_set = "0.7"
 shellexpand = "3.1.0"
-synoptic = "2.2.9"
+synoptic = "3.0.1"
 regex = "1.11.1"
+
+[target.'cfg(windows)'.dependencies]
+crossterm_winapi = "0.9.1"
+windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 
 # Non-windows dependencies (for terminal)
 [target.'cfg(not(target_os = "windows"))'.dependencies]

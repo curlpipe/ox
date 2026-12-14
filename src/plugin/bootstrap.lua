@@ -28,13 +28,30 @@ function dir_exists(dir_path)
         command = "if [ -d \"" .. dir_path .. "\" ]; then exit 0; else exit 1; fi"
     end
     -- Execute the command
-    local result = shell:run(command)
-    return result == 0
+    return shell:run(command) == 0
 end
 
 plugins = {}
 builtins = {}
 plugin_issues = false
+global_event_mapping = {}
+
+-- Keep each script's listeners before giving the next script a fresh table.
+function merge_event_mapping()
+    for key, f in pairs(event_mapping) do
+        if global_event_mapping[key] ~= nil then
+            table.insert(global_event_mapping[key], f)
+        else
+            global_event_mapping[key] = {f}
+        end
+    end
+    event_mapping = {}
+end
+
+function run_plugin(loader, ...)
+    merge_event_mapping()
+    loader(...)
+end
 
 function load_plugin(base)
     path_cross = base
@@ -53,7 +70,7 @@ function load_plugin(base)
         local is_pairs = base:match("pairs.lua$") ~= nil
         local is_quickcomment = base:match("quickcomment.lua$") ~= nil
         if not is_pairs and not is_autoindent and not is_quickcomment then
-            -- Issue warning if plug-in is builtin
+            -- Issue warning if plug-in is not builtin
             print("[WARNING] Failed to load plugin " .. base)
             plugin_issues = true
         else
@@ -65,70 +82,35 @@ function load_plugin(base)
     end
 end
 
--- Python interoperability tools
-python_interop = {}
-
-function python_interop:installation()
-    -- Try to capture Python version output using io.popen
-    local python_handle = io.popen("python --version 2>&1")
-    local python_output = python_handle:read("*a")
-    python_handle:close()
-    if python_output:find("Python") then
-        return 2
-    end
-
-    -- If 'python' didn't work, try 'python3'
-    local python3_handle = io.popen("python3 --version 2>&1")
-    local python3_output = python3_handle:read("*a")
-    python3_handle:close()
-    if python3_output:find("Python") then
-        return 3
-    end
-
-    return nil
-end
-
-function python_interop:has_module(module_name)
-    -- Use python -c "import <module>"
-    local command = "python -c \"import " .. module_name .. "\" 2>&1"
-    local handle = io.popen(command)
-    local result = handle:read("*a")
-    handle:close()
-
-    if result == "" then  -- No output means successful import
-        return true
-    end
-
-    -- Try with python3 in case 'python' is python 2.x
-    command = "python3 -c \"import " .. module_name .. "\" 2>&1"
-    local handle_python3 = io.popen(command)
-    local result_python3 = handle_python3:read("*a")
-    handle_python3:close()
-
-    return result_python3 == ""
-end
-
 -- Command line interaction
 shell = {
-    is_windows = os.getenv("OS") and os.getenv("OS"):find("Windows") ~= nil,
+    is_windows = path_sep == "\\",
 }
 
 function shell:run(cmd)
     -- Runs a command (silently) and return the exit code
     if self.is_windows then
-        return select(3, os.execute(cmd .. " > NUL 2>&1"))
-    else
-        return select(3, os.execute(cmd .. " > /dev/null 2>&1"))
+        local _, status = process_output(cmd .. " > NUL 2>&1")
+        return status
     end
+    return select(3, os.execute(cmd .. " > /dev/null 2>&1"))
 end
 
-function shell:output(cmd)
-    -- Runs a command (silently) and returns stdout and stderr together in a single string
-    local command = cmd .. " 2>&1"
+function shell:output(command, stdout_only)
+    -- An argument list runs directly and returns stdout, exit status, and stderr.
+    if type(command) == "table" then
+        return process_output(command[1], {table.unpack(command, 2)})
+    end
+    -- Run a shell command and capture stdout and stderr.
+    if not stdout_only then command = command .. " 2>&1" end
+    if self.is_windows then
+        local output, status, err = process_output(command)
+        return status == -1 and err or output
+    end
     local handle = io.popen(command)
-    local result = handle:read("*a")
+    local output = handle:read("*a")
     handle:close()
-    return result
+    return output
 end
 
 function shell:spawn(cmd)
@@ -140,22 +122,43 @@ function shell:spawn(cmd)
         return nil
     else
         local command = cmd .. " > /dev/null 2>&1 & echo $!"
-        local pid = shell:output(command)
-        pid = pid:gsub("%s+", "")
-        pid = pid:gsub("\\n", "")
-        pid = pid:gsub("\\t", "")
-        return pid
+        return (self:output(command):gsub("%s+", ""))
     end
 end
 
 function shell:kill(pid)
+    if pid == nil then return end
     if self.is_windows then
         editor:display_error("Shell spawning is unavailable on Windows")
         editor:rerender_feedback_line()
         return nil
-    elseif pid ~= nil then
+    else
         shell:run("kill " .. tostring(pid))
     end
+end
+
+-- Python interoperability tools
+python_interop = {}
+
+function python_interop:executable()
+    for _, python in ipairs({"python", "python3"}) do
+        local output, status, err = shell:output({python, "--version"})
+        if status == 0 and (output .. err):match("^Python %d") then return python end
+    end
+end
+
+function python_interop:installation()
+    local python = self:executable()
+    if python then return python == "python3" and 3 or 2 end
+end
+
+function python_interop:has_module(module_name)
+    if type(module_name) ~= "string" then return false end
+    local python = self:executable()
+    if not python then return false end
+    local _, status = shell:output({python, "-c",
+        "import importlib, sys; importlib.import_module(sys.argv[1])", module_name})
+    return status == 0
 end
 
 -- Behaviour for compiling / running projects
@@ -175,7 +178,6 @@ runner = {
 }
 
 -- Add types for built-in file type detection
--- Colours are in the format of a string of:
 file_types = {
     ["ABAP"] = {
         icon = "󰅩 ",
@@ -187,7 +189,7 @@ file_types = {
     ["Ada"] = {
         icon = "",
         files = {},
-        extensions = {"ada"},
+        extensions = {"ada", "adb", "ads"},
         modelines = {},
         color = "green",
     },
@@ -236,7 +238,7 @@ file_types = {
     ["Assembly"] = {
         icon = " ",
         files = {},
-        extensions = {"asm", "nasm"},
+        extensions = {"asm", "nasm", "s", "S"},
         modelines = {},
         color = "grey",
     },
@@ -264,13 +266,13 @@ file_types = {
     ["C"] = {
         icon = " ",
         files = {},
-        extensions = {"c"},
+        extensions = {"c", "i"},
         modelines = {},
         color = "lightblue",
     },
     ["CMake"] = {
         icon = " ",
-        files = {},
+        files = {"CMakeLists.txt"},
         extensions = {"cmake"},
         modelines = {},
         color = "green",
@@ -278,7 +280,7 @@ file_types = {
     ["Cobol"] = {
         icon = "󰅩 ",
         files = {},
-        extensions = {"cbl", "cobol", "cob"},
+        extensions = {"cbl", "cobol", "cob", "cpy"},
         modelines = {},
         color = "purple",
     },
@@ -292,7 +294,7 @@ file_types = {
     ["Clojure"] = {
         icon = " ",
         files = {},
-        extensions = {"clj", "cl2", "cljs", "cljx", "cljc"},
+        extensions = {"clj", "cl2", "cljs", "cljx", "cljc", "edn"},
         modelines = {},
         color = "lightblue",
     },
@@ -306,7 +308,7 @@ file_types = {
     ["Crystal"] = {
         icon = " ",
         files = {},
-        extensions = {"cr"},
+        extensions = {"cr", "crystal"},
         modelines = {},
         color = "grey",
     },
@@ -320,14 +322,14 @@ file_types = {
     ["C++"] = {
         icon = " ",
         files = {},
-        extensions = {"cpp", "cxx"},
+        extensions = {"cpp", "cxx", "c++", "cc", "ixx", "C"},
         modelines = {},
         color = "darkblue",
     },
     ["C#"] = {
         icon = " ",
         files = {},
-        extensions = {"cs", "cshtml", "csx"},
+        extensions = {"cs", "cshtml", "csx", "csproj"},
         modelines = {},
         color = "purple",
     },
@@ -344,6 +346,13 @@ file_types = {
         extensions = {"csv"},
         modelines = {},
         color = "grey",
+    },
+    ["CUE"] = {
+        icon = " ",
+        files = {},
+        extensions = {"cue"},
+        modelines = {},
+        color = "lightblue",
     },
     ["D"] = {
         icon = " ",
@@ -368,10 +377,21 @@ file_types = {
     },
     ["Dockerfile"] = {
         icon = " ",
-        files = {},
-        extensions = {"dockerfile"},
+        files = {"Dockerfile", "Containerfile", "dockerfile", "containerfile"},
+        extensions = {"dockerfile", "containerfile"},
         modelines = {},
         color = "lightblue",
+    },
+    ["dotenv"] = {
+        icon = " ",
+        files = {
+            ".env", ".env.local", ".env.example", ".env.sample", ".env.template",
+            ".env.development", ".env.production", ".env.test",
+            ".env.development.local", ".env.production.local", ".env.test.local",
+        },
+        extensions = {"env", "dotenv"},
+        modelines = {},
+        color = "yellow",
     },
     ["Elixir"] = {
         icon = " ",
@@ -404,7 +424,7 @@ file_types = {
     ["Erlang"] = {
         icon = " ",
         files = {},
-        extensions = {"erl", "es"},
+        extensions = {"erl", "es", "hrl", "escript"},
         modelines = {},
         color = "red",
     },
@@ -418,7 +438,7 @@ file_types = {
     ["FORTRAN"] = {
         icon = "󱈚 ",
         files = {},
-        extensions = {"f", "f90", "fpp", "for"},
+        extensions = {"f", "f90", "fpp", "for", "ftn", "f77", "f95", "f03", "f08", "f18", "F", "F77", "F90", "F95", "F03", "F08", "F18", "FPP"},
         modelines = {},
         color = "purple",
     },
@@ -453,7 +473,7 @@ file_types = {
     ["GLSL"] = {
         icon = " ",
         files = {},
-        extensions = {"glsl", "vert", "shader", "geo", "fshader", "vrx", "vsh", "vshader", "frag"},
+        extensions = {"glsl", "vert", "shader", "geo", "fshader", "vrx", "vsh", "vshader", "frag", "geom", "tesc", "tese", "comp"},
         modelines = {},
         color = "lightblue",
     },
@@ -471,17 +491,38 @@ file_types = {
         modelines = {},
         color = "lightblue",
     },
+    ["GraphQL"] = {
+        icon = "󰡷 ",
+        files = {},
+        extensions = {"graphql", "gql"},
+        modelines = {},
+        color = "pink",
+    },
     ["Groovy"] = {
         icon = " ",
         files = {},
-        extensions = {"groovy", "gvy"},
+        extensions = {"groovy", "gvy", "gradle"},
         modelines = {},
         color = "lightblue",
+    },
+    ["Haxe"] = {
+        icon = " ",
+        files = {},
+        extensions = {"hx"},
+        modelines = {},
+        color = "orange",
+    },
+    ["HCL"] = {
+        icon = " ",
+        files = {},
+        extensions = {"tf", "tfvars", "hcl"},
+        modelines = {},
+        color = "purple",
     },
     ["HLSL"] = {
         icon = "󰅩 ",
         files = {},
-        extensions = {"hlsl"},
+        extensions = {"hlsl", "hlsli", "fx", "fxh"},
         modelines = {},
         color = "darkblue",
     },
@@ -516,7 +557,7 @@ file_types = {
     ["C++ Header"] = {
         icon = " ",
         files = {},
-        extensions = {"hpp"},
+        extensions = {"hpp", "hh", "hxx", "h++"},
         modelines = {},
         color = "darkblue",
     },
@@ -548,10 +589,31 @@ file_types = {
         modelines = {},
         color = "lightblue",
     },
+    ["jq"] = {
+        icon = " ",
+        files = {},
+        extensions = {"jq"},
+        modelines = {"#!\\s*/(?:usr/)?bin/(?:env\\s+(?:-S\\s+)?)?jq(?:\\s+.*)?"},
+        color = "grey",
+    },
     ["JSON"] = {
         icon = " ",
         files = {},
         extensions = {"json"},
+        modelines = {},
+        color = "grey",
+    },
+    ["JSON5"] = {
+        icon = " ",
+        files = {},
+        extensions = {"json5"},
+        modelines = {},
+        color = "grey",
+    },
+    ["JSONC"] = {
+        icon = " ",
+        files = {},
+        extensions = {"jsonc"},
         modelines = {},
         color = "grey",
     },
@@ -565,7 +627,7 @@ file_types = {
     ["JavaScript"] = {
         icon = " ",
         files = {},
-        extensions = {"js"},
+        extensions = {"js", "mjs", "cjs"},
         modelines = {"#!\\s*/usr/bin/(env )?node"},
         color = "yellow",
     },
@@ -582,6 +644,13 @@ file_types = {
         extensions = {"kt", "ktm", "kts"},
         modelines = {},
         color = "purple",
+    },
+    ["Less"] = {
+        icon = " ",
+        files = {},
+        extensions = {"less"},
+        modelines = {},
+        color = "lightblue",
     },
     ["LLVM"] = {
         icon = "󰅩 ",
@@ -649,44 +718,65 @@ file_types = {
     ["Matlab"] = {
         icon = " ",
         files = {},
-        extensions = {"matlab"},
+        extensions = {"m", "matlab"},
         modelines = {},
         color = "orange",
+    },
+    ["Meson"] = {
+        icon = " ",
+        files = {"meson.build", "meson.options", "meson_options.txt"},
+        extensions = {"meson"},
+        modelines = {},
+        color = "purple",
     },
     ["Nushell"] = {
         icon = " ",
         files = {},
         extensions = {"nu"},
-        modelines = {},
+        modelines = {"#!\\s*/(?:usr/)?bin/(?:env\\s+(?:-S\\s+)?)?nu(?:\\s+.*)?"},
         color = "green",
     },
     ["Objective-C"] = {
         icon = " ",
         files = {},
-        extensions = {"m"},
+        extensions = {"mm", "objc"},
         modelines = {},
         color = "lightblue",
     },
     ["OCaml"] = {
         icon = " ",
         files = {},
-        extensions = {"ml"},
+        extensions = {"ml", "mli"},
         modelines = {},
         color = "orange",
     },
     ["Makefile"] = {
         icon = " ",
-        files = {"Makefile"},
-        extensions = {"mk", "mak"},
+        files = {"Makefile", "makefile", "GNUmakefile", "gnumakefile"},
+        extensions = {"mk", "mak", "makefile", "gnumakefile"},
         modelines = {},
         color = "grey",
     },
     ["Markdown"] = {
         icon = " ",
         files = {},
-        extensions = {"md", "markdown"},
+        extensions = {"md", "markdown", "mdown"},
         modelines = {},
         color = "grey",
+    },
+    ["NGINX"] = {
+        icon = " ",
+        files = {"nginx.conf"},
+        extensions = {"nginx"},
+        modelines = {},
+        color = "green",
+    },
+    ["Nim"] = {
+        icon = " ",
+        files = {},
+        extensions = {"nim", "nims", "nimble"},
+        modelines = {},
+        color = "yellow",
     },
     ["Nix"] = {
         icon = " ",
@@ -719,30 +809,37 @@ file_types = {
     ["Pascal"] = {
         icon = "󰅩 ",
         files = {},
-        extensions = {"pas"},
+        extensions = {"pas", "pp", "dpr", "lpr"},
         modelines = {},
         color = "darkblue",
     },
     ["Perl"] = {
         icon = " ",
         files = {},
-        extensions = {"pl"},
+        extensions = {"cgi", "pl", "pm", "perl", "pod"},
         modelines = {"#!\\s*/usr/bin/(env )?perl"},
         color = "lightblue",
     },
     ["PowerShell"] = {
         icon = "󰨊 ",
         files = {},
-        extensions = {"psl"},
-        modelines = {},
+        extensions = {"ps1", "psl", "psm1", "psd1"},
+        modelines = {"#!\\s*/(?:usr/)?bin/(?:env\\s+(?:-S\\s+)?)?pwsh(?:\\s+.*)?"},
         color = "lightblue",
     },
     ["Prolog"] = {
         icon = " ",
         files = {},
-        extensions = {"pro"},
+        extensions = {"prolog", "pro"},
         modelines = {},
         color = "orange",
+    },
+    ["Protocol Buffers"] = {
+        icon = " ",
+        files = {},
+        extensions = {"proto"},
+        modelines = {},
+        color = "lightblue",
     },
     ["Python"] = {
         icon = " ",
@@ -761,7 +858,7 @@ file_types = {
     ["R"] = {
         icon = " ",
         files = {},
-        extensions = {"r"},
+        extensions = {"r", "rproj", "R", "Rproj"},
         modelines = {},
         color = "darkblue",
     },
@@ -772,12 +869,26 @@ file_types = {
         modelines = {},
         color = "grey",
     },
+    ["Raku"] = {
+        icon = " ",
+        files = {},
+        extensions = {"raku", "rakumod", "rakutest", "rakudoc", "p6", "pm6"},
+        modelines = {"#!\\s*/(?:usr/)?bin/(?:env\\s+(?:-S\\s+)?)?raku(?:\\s+.*)?"},
+        color = "purple",
+    },
     ["Racket"] = {
         icon = "󰅩 ",
         files = {},
         extensions = {"rkt"},
         modelines = {},
         color = "red",
+    },
+    ["Rego"] = {
+        icon = " ",
+        files = {},
+        extensions = {"rego"},
+        modelines = {},
+        color = "green",
     },
     ["Ruby"] = {
         icon = " ",
@@ -795,11 +906,11 @@ file_types = {
     },
     ["Shell"] = {
         icon = " ",
-        files = {},
-        extensions = {"sh"},
+        files = {".bashrc", ".bash_profile", ".bash_login", ".bash_logout", ".bash_aliases"},
+        extensions = {"sh", "bash", "bash_profile", "bashrc"},
         modelines = {
-            "#!\\s*/bin/(sh|bash)",
-            "#!\\s*/usr/bin/env bash",
+            "#!\\s*/(?:usr/)?bin/(?:sh|bash)(?:\\s+.*)?",
+            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?bash(?:\\s+.*)?",
         },
         color = "grey",
     },
@@ -810,10 +921,17 @@ file_types = {
         modelines = {},
         color = "pink",
     },
+    ["Solidity"] = {
+        icon = " ",
+        files = {},
+        extensions = {"sol"},
+        modelines = {},
+        color = "grey",
+    },
     ["SQL"] = {
         icon = " ",
         files = {},
-        extensions = {"sql"},
+        extensions = {"sql", "sqlproj"},
         modelines = {},
         color = "lightblue",
     },
@@ -827,14 +945,14 @@ file_types = {
     ["Scala"] = {
         icon = "",
         files = {},
-        extensions = {"scala"},
+        extensions = {"scala", "sc"},
         modelines = {},
         color = "red",
     },
     ["Scheme"] = {
         icon = "",
         files = {},
-        extensions = {"scm"},
+        extensions = {"scm", "ss", "sld", "rktd"},
         modelines = {},
         color = "grey",
     },
@@ -862,21 +980,21 @@ file_types = {
     ["Tcl"] = {
         icon = "󰅩 ",
         files = {},
-        extensions = {"tcl"},
+        extensions = {"tcl", "tk"},
         modelines = {"#!\\s*/usr/bin/(env )?tcl"},
         color = "red",
     },
     ["TeX"] = {
         icon = " ",
         files = {},
-        extensions = {"tex"},
+        extensions = {"tex", "ltx"},
         modelines = {},
         color = "grey",
     },
     ["TypeScript"] = {
         icon = " ",
         files = {},
-        extensions = {"ts", "tsx"},
+        extensions = {"ts", "tsx", "mts", "cts"},
         modelines = {},
         color = "darkblue",
     },
@@ -893,6 +1011,20 @@ file_types = {
         extensions = {"vala"},
         modelines = {},
         color = "purple",
+    },
+    ["V"] = {
+        icon = " ",
+        files = {},
+        extensions = {"vlang"},
+        modelines = {},
+        color = "lightblue",
+    },
+    ["Verilog"] = {
+        icon = " ",
+        files = {},
+        extensions = {"v", "vh", "sv", "svh"},
+        modelines = {},
+        color = "lightblue",
     },
     ["Visual Basic"] = {
         icon = "󰯁 ",
@@ -914,6 +1046,20 @@ file_types = {
         extensions = {"xm", "x", "xi"},
         modelines = {},
         color = "red",
+    },
+    ["WebAssembly Text"] = {
+        icon = " ",
+        files = {},
+        extensions = {"wat", "wast"},
+        modelines = {},
+        color = "purple",
+    },
+    ["WGSL"] = {
+        icon = " ",
+        files = {},
+        extensions = {"wgsl"},
+        modelines = {},
+        color = "lightblue",
     },
     ["XML"] = {
         icon = "󰅩 ",
@@ -943,11 +1089,21 @@ file_types = {
         modelines = {},
         color = "grey",
     },
+    ["Zig"] = {
+        icon = " ",
+        files = {},
+        extensions = {"zig", "zon"},
+        modelines = {},
+        color = "orange",
+    },
     ["Zsh"] = {
         icon = " ",
-        files = {},
-        extensions = {"zsh"},
-        modelines = {},
+        files = {".zshrc", ".zshenv", ".zprofile", ".zlogin", ".zlogout"},
+        extensions = {"zsh", "zshrc", "zshenv", "zprofile", "zlogin", "zlogout"},
+        modelines = {
+            "#!\\s*/(?:usr/)?bin/zsh(?:\\s+.*)?",
+            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?zsh(?:\\s+.*)?",
+        },
         color = "orange",
     },
 }

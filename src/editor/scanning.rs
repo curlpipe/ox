@@ -7,6 +7,7 @@ use crossterm::{
     event::{KeyCode as KCode, KeyModifiers as KMod},
     style::{Attribute, Print, SetAttribute, SetBackgroundColor as Bg},
 };
+use kaolinite::searching::Searcher;
 use kaolinite::utils::{Loc, Size};
 use mlua::Lua;
 
@@ -22,6 +23,7 @@ impl Editor {
         // Gather data
         let editor_bg = Bg(config!(self.config, colors).editor_bg.to_color()?);
         let cache = self.try_doc().unwrap().char_loc();
+        let selection = self.try_doc().unwrap().cursor.selection_end;
         // Prompt for a search term
         let mut target = String::new();
         let mut done = false;
@@ -56,21 +58,24 @@ impl Editor {
                     (KMod::NONE, KCode::Enter) => done = true,
                     // Cancel operation
                     (KMod::NONE, KCode::Esc) => {
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        self.try_doc_mut().unwrap().cancel_selection();
+                        if let Some(doc) = self.try_doc_mut() {
+                            doc.move_to(&cache);
+                            doc.cursor.selection_end = selection;
+                        }
                         return Err(OxError::Cancelled);
                     }
                     // Remove from the input string if the user presses backspace
                     (KMod::NONE, KCode::Backspace) => {
-                        target.pop();
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target);
+                        if target.pop().is_some() {
+                            self.try_doc_mut().unwrap().move_to(&cache);
+                            self.next_match(&target, 0);
+                        }
                     }
                     // Add to the input string if the user presses a character
                     (KMod::NONE | KMod::SHIFT, KCode::Char(c)) => {
                         target.push(c);
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target);
+                        self.next_match(&target, 0);
                     }
                     _ => (),
                 }
@@ -79,6 +84,21 @@ impl Editor {
 
         // If no target is given, do nothing
         if target.is_empty() {
+            if let Some(doc) = self.try_doc_mut() {
+                doc.move_to(&cache);
+                doc.cursor.selection_end = selection;
+            }
+            return Ok(());
+        }
+        if let Err(err) = synoptic::Regex::new(&target) {
+            if let Some(doc) = self.try_doc_mut() {
+                doc.move_to(&cache);
+                doc.cursor.selection_end = selection;
+            }
+            let message = err.to_string();
+            self.feedback = crate::ui::Feedback::Error(
+                message.lines().last().unwrap_or("Invalid search pattern").to_owned(),
+            );
             return Ok(());
         }
 
@@ -114,13 +134,16 @@ impl Editor {
                     // On return or escape key, exit menu
                     (KMod::NONE, KCode::Enter) => done = true,
                     (KMod::NONE, KCode::Esc) => {
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        done = true;
+                        if let Some(doc) = self.try_doc_mut() {
+                            doc.move_to(&cache);
+                            doc.cursor.selection_end = selection;
+                        }
+                        return Ok(());
                     }
                     // On left key, move to the previous match in the document
                     (KMod::NONE, KCode::Left) => std::mem::drop(self.prev_match(&target)),
                     // On right key, move to the next match in the document
-                    (KMod::NONE, KCode::Right) => std::mem::drop(self.next_match(&target)),
+                    (KMod::NONE, KCode::Right) => std::mem::drop(self.next_match(&target, 1)),
                     _ => (),
                 }
             }
@@ -130,14 +153,14 @@ impl Editor {
         Ok(())
     }
 
-    /// Move to the next match
-    pub fn next_match(&mut self, target: &str) -> Option<String> {
+    /// Move to the next match, starting `skip` characters after the cursor.
+    pub fn next_match(&mut self, target: &str, skip: usize) -> Option<String> {
         if target.is_empty() {
             return None;
         }
 
         if let Some(doc) = self.try_doc_mut() {
-            let mtch = doc.next_match(target, 1)?;
+            let mtch = doc.next_match(target, skip)?;
             // Select match
             doc.cancel_selection();
             let mut move_to = mtch.loc;
@@ -189,20 +212,41 @@ impl Editor {
         if target.is_empty() {
             return Ok(());
         }
+        if let Err(err) = synoptic::Regex::new(&target) {
+            let message = err.to_string();
+            self.feedback = crate::ui::Feedback::Error(
+                message.lines().last().unwrap_or("Invalid replace pattern").to_owned(),
+            );
+            return Ok(());
+        }
         let into = self.prompt("With")?;
         let mut done = false;
         let Size { w, h } = size()?;
-        // Jump to match
-        let mut mtch;
-        if let Some(m) = self.next_match(&target) {
-            // Automatically move to next match, keeping note of what that match is
-            mtch = m;
-        } else if let Some(m) = self.prev_match(&target) {
-            // Automatically move to previous match, keeping not of what that match is
-            // This happens if there are no matches further down the document, only above
-            mtch = m;
+        // Check for a match spanning the cursor before searching either side of it.
+        let doc = self.try_doc_mut().unwrap();
+        let cursor = doc.char_loc();
+        let mut spanning = None;
+        if cursor.x > 0 {
+            if let Some(line) = doc.read_line(cursor.y) {
+                spanning = Searcher::new(&target)
+                    .with_capture_fallback()
+                    .lfinds(&line)
+                    .into_iter()
+                    .find(|found| {
+                        found.loc.x < cursor.x
+                            && cursor.x < found.loc.x + found.text.chars().count()
+                    });
+            }
+        }
+        let mut mtch = if let Some(found) = spanning {
+            doc.move_to(&Loc::at(found.loc.x + found.text.chars().count(), cursor.y));
+            doc.select_to(&Loc::at(found.loc.x, cursor.y));
+            Some(found.text)
         } else {
-            // Exit if there are no matches in the document
+            self.next_match(&target, 0)
+                .or_else(|| self.prev_match(&target))
+        };
+        if mtch.is_none() {
             return Ok(());
         }
         self.update_highlighter();
@@ -236,14 +280,29 @@ impl Editor {
                 match (modifiers, code) {
                     // On escape key, exit
                     (KMod::NONE, KCode::Esc) => done = true,
-                    // On right key, move to the previous match, keeping note of what that match is
-                    (KMod::NONE, KCode::Left) => mtch = self.prev_match(&target).unwrap_or(mtch),
                     // On left key, move to the next match, keeping note of what that match is
-                    (KMod::NONE, KCode::Right) => mtch = self.next_match(&target).unwrap_or(mtch),
+                    (KMod::NONE, KCode::Left) => {
+                        if let Some(previous) = self.prev_match(&target) {
+                            mtch = Some(previous);
+                        }
+                    }
+                    // On right key, move to the previous match, keeping note of what that match is
+                    (KMod::NONE, KCode::Right) => {
+                        if let Some(next) = self.next_match(&target, 1) {
+                            mtch = Some(next);
+                        }
+                    }
                     // On return key, perform replacement
-                    (KMod::NONE, KCode::Enter) => self.do_replace(&into, &mtch)?,
+                    (KMod::NONE, KCode::Enter) => {
+                        if let Some(text) = mtch.take() {
+                            self.do_replace(&into, &text)?;
+                        }
+                    }
                     // On tab key, replace all instances within the document
-                    (KMod::NONE, KCode::Tab) => self.do_replace_all(&target, &into),
+                    (KMod::NONE, KCode::Tab) => {
+                        self.do_replace_all(&target, &into);
+                        mtch = None;
+                    }
                     _ => (),
                 }
             }
@@ -257,10 +316,13 @@ impl Editor {
     /// Replace an instance in a document
     fn do_replace(&mut self, into: &str, text: &str) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
+            let loc = doc.char_loc();
+            if loc != doc.selection_loc_bound().0 || doc.selection_text() != text {
+                return Ok(());
+            }
             // Commit events to event manager (for undo / redo)
             doc.commit();
             // Do the replacement
-            let loc = doc.char_loc();
             doc.replace(loc, text, into)?;
             doc.move_to(&loc);
             // Update syntax highlighter
@@ -274,23 +336,9 @@ impl Editor {
 
     /// Replace all instances in a document
     fn do_replace_all(&mut self, target: &str, into: &str) {
-        if self.try_doc().is_some() {
-            // Commit events to event manager (for undo / redo)
-            self.try_doc_mut().unwrap().commit();
-            // Replace everything top to bottom
-            self.try_doc_mut().unwrap().move_to(&Loc::at(0, 0));
-            while let Some(mtch) = self.try_doc_mut().unwrap().next_match(target, 1) {
-                drop(
-                    self.try_doc_mut()
-                        .unwrap()
-                        .replace(mtch.loc, &mtch.text, into),
-                );
-                self.update_highlighter();
-                if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                    file.highlighter
-                        .edit(mtch.loc.y, &file.doc.lines[mtch.loc.y]);
-                }
-            }
+        if let Some(doc) = self.try_doc_mut() {
+            doc.replace_all(target, into);
+            self.reload_highlight();
         }
     }
 }

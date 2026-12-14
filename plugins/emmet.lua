@@ -1,5 +1,5 @@
 --[[
-Emmet v0.4
+Emmet v0.5
 
 Implementation of Emmet for Ox for rapid web development
 ]]--
@@ -15,20 +15,35 @@ function emmet:ready()
 end
 
 function emmet:expand()
+    if not editor.cursor then return end
+    if not self:ready() then
+        return editor:display_error("Emmet: can't find python or py-emmet module")
+    end
+    if not autoindent then
+        return editor:display_error("Emmet: load the autoindent plugin")
+    end
     -- Get the emmet code
     local unexpanded = editor:get_line()
     unexpanded = unexpanded:gsub("^%s+", "")
     unexpanded = unexpanded:gsub("%s+$", "")
     -- Request the expanded equivalent
-    local command = string.format("python %s/oxemmet.py \"%s\"", plugin_path, unexpanded)
-    local expanded = shell:output(command)
-    expanded = expanded:gsub("\n$", "")
+    if unexpanded == "" then
+        return editor:display_error("Emmet: enter an abbreviation first")
+    end
+    local python = python_interop:executable()
+    if not python then
+        return editor:display_error("Emmet: can't find python or py-emmet module")
+    end
+    local expanded, code = shell:output({python, plugin_path .. "/oxemmet.py", unexpanded})
+    if code ~= 0 or not expanded:find("|", 1, true) then
+        return editor:display_error("Emmet: could not expand the abbreviation")
+    end
     -- Keep track of the level of indentation
     local indent_level = autoindent:get_indent(editor.cursor.y)
     -- Delete the existing line
     editor:remove_line_at(editor.cursor.y)
     editor:insert_line_at("", editor.cursor.y)
-    local old_cursor = editor.cursor
+    local cursor
     -- Insert the expanded equivalent
     local lines = {}
     for line in expanded:gmatch("[^\r\n]+") do
@@ -37,7 +52,12 @@ function emmet:expand()
     for i, line in ipairs(lines) do
         -- Ensure correct indentation
         autoindent:set_indent(editor.cursor.y, indent_level)
-        old_cursor.x = editor.cursor.x
+        local marker = not cursor and line:find("|", 1, true)
+        if marker then
+            local pos = editor.cursor
+            cursor = {x = pos.x + utf8.len(line:sub(1, marker - 1)), y = pos.y}
+            line = line:sub(1, marker - 1) .. line:sub(marker + 1)
+        end
         -- Insert rest of line
         editor:insert(line)
         -- Press return
@@ -46,17 +66,11 @@ function emmet:expand()
         end
     end
     -- Move to suggested cursor position
-    editor:move_to(old_cursor.x, old_cursor.y)
-    editor:move_next_match("\\|")
-    editor:remove_at(editor.cursor.x, editor.cursor.y)
+    if cursor then editor:move_to(cursor.x, cursor.y) end
 end
 
 event_mapping["ctrl_m"] = function()
-    if emmet:ready() then
-        emmet:expand()
-    else
-        editor:display_error("Emmet: can't find python or py-emmet module")
-    end
+    emmet:expand()
 end
 
 emmet_expand = [[
@@ -98,7 +112,7 @@ def place_cursor(expansion):
         return 0
 contents = sys.argv[1]
 expansion = emmet.expand(contents)
-cursor_loc = place_cursor(expansion)
+cursor_loc = place_cursor(expansion) or 0
 expansion = expansion[:cursor_loc] + "|" + expansion[cursor_loc:]
 print(expansion)
 ]]
@@ -106,6 +120,8 @@ print(expansion)
 -- Write the emmet script if not already there
 if not file_exists(plugin_path .. "/oxemmet.py") then
     local file = io.open(plugin_path .. "/oxemmet.py", "w")
-    file:write(emmet_expand)
-    file:close()
+    if file then
+        file:write(emmet_expand)
+        file:close()
+    end
 end

@@ -2,6 +2,7 @@
 
 mod cli;
 mod config;
+mod console_input;
 mod editor;
 mod error;
 mod events;
@@ -15,15 +16,15 @@ use config::{
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
-use editor::{allowed_by_multi_cursor, handle_multiple_cursors, Editor, FileTypes};
+use editor::{Editor, FileTypes};
 use error::{OxError, Result};
-use events::wait_for_event;
-use kaolinite::event::{Error as KError, Event};
+use events::process_input;
+use kaolinite::event::Error as KError;
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
-use kaolinite::{Document, Loc};
+use kaolinite::Loc;
 use mlua::Error::{RuntimeError, SyntaxError};
-use mlua::{AnyUserData, FromLua, Lua, Value};
+use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
 use std::result::Result as RResult;
 use ui::{fatal_error, Feedback};
@@ -46,24 +47,31 @@ fn main() {
 
     // Handle help and version options
     cli.basic_options();
+    let stdin = if cli.flags.config_assist && !cli.flags.stdin {
+        None
+    } else {
+        cli::get_stdin(cli.flags.stdin).unwrap_or_else(|err| panic!("Could not read stdin: {err}"))
+    };
 
     // Activate configuration assistant if applicable
-    let no_config = Config::get_user_provided_config(&cli.config_path).is_none();
-    if no_config || cli.flags.config_assist {
+    let mut user_config = Config::get_user_provided_config(&cli.config_path);
+    let no_config = user_config.is_none();
+    if (no_config && stdin.is_none()) || cli.flags.config_assist {
         if let Err(err) = Assistant::run(no_config) {
             panic!("{err:?}");
         }
+        user_config = Config::get_user_provided_config(&cli.config_path);
     }
 
     // Run the editor
-    let result = run(&cli);
+    let result = run(&cli, user_config, stdin);
     if let Err(err) = result {
         panic!("{err:?}");
     }
 }
 /// Run the editor
 #[allow(clippy::too_many_lines)]
-fn run(cli: &CommandLineInterface) -> Result<()> {
+fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<String>) -> Result<()> {
     // Create lua interpreter
     let lua = Lua::new();
 
@@ -77,6 +85,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     let editor = lua.create_userdata(editor)?;
     lua.globals().set("editor", editor.clone())?;
 
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
     // Inject the networking library for plug-ins to use
     handle_lua_error(
         "",
@@ -85,8 +94,9 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     );
 
     // Load config and initialise
-    lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    let result = ged!(mut &editor).load_config(&cli.config_path, &lua);
+    let result =
+        ged!(mut &editor).apply_config(&cli.config_path, user_config.as_deref(), &lua);
+    drop(user_config);
     if let Some(err) = result {
         // Handle error if available
         handle_lua_error("configuration", Err(err), &mut ged!(mut &editor).feedback);
@@ -106,17 +116,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     }
 
     // Load in the file types
-    let file_types = lua
-        .globals()
-        .get("file_types")
-        .unwrap_or(Value::Table(lua.create_table()?));
-    let file_types = FileTypes::from_lua(file_types, &lua).unwrap_or_default();
-    ged!(mut &editor)
-        .config
-        .document
-        .borrow_mut::<config::Document>()
-        .unwrap()
-        .file_types = file_types;
+    ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
     for (c, file) in cli.to_open.iter().enumerate() {
@@ -152,20 +152,20 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     ged!(mut &editor).files.move_to(current_ptr, 0);
 
     // Handle stdin if applicable
-    if cli.flags.stdin {
-        let stdin = cli::get_stdin();
+    if let Some(stdin) = stdin {
         let mut holder = ged!(mut &editor);
         holder.blank()?;
-        let this_doc = holder.doc_len().saturating_sub(1);
         let current_ptr = holder.ptr.clone();
-        let doc = &mut holder.files.get_atom_mut(current_ptr).unwrap().0[this_doc].doc;
-        doc.exe(Event::Insert(Loc { x: 0, y: 0 }, stdin))?;
+        let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
+        *current = tabs.len() - 1;
+        let file = &mut tabs[*current];
+        let doc = &mut file.doc;
+        doc.edit_text(0..doc.file.len_chars(), &stdin, 0);
         doc.load_to(doc.size.h);
-        let lines = doc.lines.clone();
-        let hl = holder.get_highlighter(this_doc);
-        hl.run(&lines);
+        file.highlighter.run(&doc.lines);
         if cli.flags.read_only {
-            holder.get_doc(this_doc).info.read_only = true;
+            doc.info.read_only = true;
+            doc.mark_saved();
         }
     }
 
@@ -183,39 +183,7 @@ fn run(cli: &CommandLineInterface) -> Result<()> {
     ged!(&editor).update_cwd();
     ged!(mut &editor).init()?;
     while ged!(&editor).active {
-        // Render (unless a macro is being played, in which case, don't bother)
-        if !ged!(&editor).macro_man.playing || ged!(&editor).macro_man.just_completed {
-            ged!(mut &editor).render(&lua)?;
-        }
-
-        // Wait for an event
-        let event = wait_for_event(&editor, &lua)?;
-
-        // Handle the event
-        let original_loc = ged!(&editor)
-            .try_doc()
-            .map(Document::char_loc)
-            .unwrap_or_default();
-        handle_event(&editor, &event, &lua)?;
-
-        // Handle multi cursors
-        if let CEvent::Key(_) = event {
-            let has_multicursors = !ged!(&editor)
-                .try_doc()
-                .map_or(true, |doc| doc.secondary_cursors.is_empty());
-            if ged!(&editor).active && allowed_by_multi_cursor(&event) && has_multicursors {
-                handle_multiple_cursors(&editor, &event, &lua, &original_loc)?;
-            }
-        }
-
-        ged!(mut &editor).update_highlighter();
-
-        // Check for any commands to run
-        let command = ged!(&editor).command.clone();
-        if let Some(command) = command {
-            run_editor_command(&editor, &command, &lua);
-        }
-        ged!(mut &editor).command = None;
+        process_input(&editor, &lua)?;
     }
 
     // Run any plugin cleanup operations
@@ -242,7 +210,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (before event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("before:paste", lua)?;
         for listener in listeners {
             handle_lua_error(
@@ -270,7 +238,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     }
 
     // Handle paste event (after event)
-    if let CEvent::Paste(ref paste_text) = event {
+    if let CEvent::Paste(paste_text) = event {
         let listeners = get_listeners("paste", lua)?;
         for listener in listeners {
             handle_lua_error(
@@ -394,15 +362,45 @@ fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
 
 /// Run a command in the editor
 fn run_editor_command(editor: &AnyUserData, cmd: &str, lua: &Lua) {
-    let cmd = cmd.replace('\'', "\\'").to_string();
-    if let [subcmd, arguments @ ..] = cmd.split(' ').collect::<Vec<&str>>().as_slice() {
-        let arguments = arguments.join("', '");
-        let code =
-            format!("(commands['{subcmd}'] or error('command not found'))({{'{arguments}'}})");
-        handle_lua_error(
-            subcmd,
-            lua.load(code).exec(),
-            &mut ged!(mut &editor).feedback,
-        );
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for ch in cmd.chars() {
+        if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            } else {
+                word.push(ch);
+            }
+        } else if ch.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            if !started && matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+            } else {
+                word.push(ch);
+            }
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        ged!(mut &editor).feedback = Feedback::Error("Unclosed quote in command".to_string());
+        return;
+    }
+    if started {
+        words.push(word);
+    }
+    if let [subcmd, arguments @ ..] = words.as_slice() {
+        let result = (|| {
+            let commands = lua.globals().get::<mlua::Table>("commands")?;
+            let command = commands.get::<Option<mlua::Function>>(subcmd.as_str())?;
+            let command = command.ok_or_else(|| RuntimeError("command not found".into()))?;
+            command.call(lua.create_sequence_from(arguments.iter().map(String::as_str))?)
+        })();
+        handle_lua_error(subcmd, result, &mut ged!(mut &editor).feedback);
     }
 }
