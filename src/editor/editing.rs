@@ -264,7 +264,12 @@ impl Editor {
     pub fn cut(&mut self) -> Result<()> {
         if self.try_doc().is_some() {
             self.copy()?;
-            self.try_doc_mut().unwrap().remove_selection();
+            let doc = self.try_doc_mut().unwrap();
+            if !doc.is_selection_empty() && !doc.info.read_only {
+                doc.commit();
+                doc.remove_selection();
+                doc.commit();
+            }
             self.reload_highlight();
         }
         Ok(())

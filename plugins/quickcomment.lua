@@ -1,5 +1,5 @@
 --[[
-Quickcomment v0.3
+Quickcomment v0.4
 
 A plug-in to help you comment and uncomment lines quickly
 ]]--
@@ -119,9 +119,10 @@ function quickcomment:toggle_comment(y)
 end
 
 event_mapping["alt_c"] = function()
-    editor:commit()
     local cursor = editor.cursor
     local select = editor.selection
+    if not cursor or not select then return end
+    editor:commit()
     local no_select = select.x == cursor.x and select.y == cursor.y
     if no_select then
         quickcomment:toggle_comment(editor.cursor.y)

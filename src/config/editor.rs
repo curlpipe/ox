@@ -3,6 +3,7 @@ use crate::cli::VERSION;
 #[cfg(not(target_os = "windows"))]
 use crate::config::runner::RunCommand;
 use crate::editor::{Editor, FileContainer, FileLayout};
+use crate::error::OxError;
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
 use crate::ui::Feedback;
@@ -157,11 +158,16 @@ impl LuaUserData for Editor {
             Ok(())
         });
         // Prompt the user
-        methods.add_method_mut("prompt", |_, editor, question: String| {
-            Ok(editor
-                .prompt(question)
-                .unwrap_or_else(|_| "error".to_string()))
-        });
+        methods.add_method_mut(
+            "prompt",
+            |_, editor, (question, nil_on_cancel): (String, Option<bool>)| {
+                match editor.prompt(question) {
+                    Ok(input) => Ok(Some(input)),
+                    Err(OxError::Cancelled) if nil_on_cancel == Some(true) => Ok(None),
+                    Err(_) => Ok(Some("error".to_string())),
+                }
+            },
+        );
         // Edit commands (relative)
         methods.add_method_mut("insert", |_, editor, text: String| {
             editor.plugin_active = true;

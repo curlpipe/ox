@@ -144,25 +144,30 @@ impl Config {
         globals.set("colors", colors.clone())?;
         globals.set("terminal", terminal.clone())?;
         globals.set("document", document.clone())?;
-        #[cfg(windows)]
         globals.set(
-            "windows_shell",
-            lua.create_function(|_, command: String| {
-                use std::os::windows::process::CommandExt as _;
-
-                // A child attached to the same console can reset its shared input mode.
-                const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-                let output = std::process::Command::new("cmd.exe")
-                    .args(["/D", "/S", "/C"])
-                    .raw_arg(format!("\"{command}\""))
-                    .creation_flags(CREATE_NO_WINDOW)
-                    .output();
-                Ok(match output {
+            "process_output",
+            lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
+                let mut command = std::process::Command::new(&program);
+                if let Some(args) = &args {
+                    command.args(args);
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::process::CommandExt as _;
+                    if args.is_none() {
+                        command = std::process::Command::new("cmd.exe");
+                        command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{program}\""));
+                    }
+                    // A child attached to the console can reset its shared input mode.
+                    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+                }
+                Ok(match command.output() {
                     Ok(output) => (
-                        output.status.code().unwrap_or(-1),
                         String::from_utf8_lossy(&output.stdout).into_owned(),
+                        output.status.code().unwrap_or(-1),
+                        String::from_utf8_lossy(&output.stderr).into_owned(),
                     ),
-                    Err(error) => (-1, error.to_string()),
+                    Err(error) => (String::new(), -1, error.to_string()),
                 })
             })?,
         )?;

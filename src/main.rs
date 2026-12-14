@@ -22,7 +22,7 @@ use events::wait_for_event;
 use kaolinite::event::{Error as KError, Event};
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
-use kaolinite::{Document, Loc};
+use kaolinite::Loc;
 use mlua::Error::{RuntimeError, SyntaxError};
 use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
@@ -194,10 +194,6 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
             macros.event_start = Some(macros.sequence.len());
             macros.register(event.clone());
         }
-        let original_loc = ged!(&editor)
-            .try_doc()
-            .map(Document::char_loc)
-            .unwrap_or_default();
         handle_event(&editor, &event, &lua)?;
 
         // Handle multi cursors
@@ -206,7 +202,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
                 .try_doc()
                 .map_or(true, |doc| doc.secondary_cursors.is_empty());
             if ged!(&editor).active && allowed_by_multi_cursor(&event) && has_multicursors {
-                handle_multiple_cursors(&editor, &event, &lua, &original_loc)?;
+                handle_multiple_cursors(&editor, &event, &lua)?;
             }
         }
 
@@ -397,15 +393,45 @@ fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
 
 /// Run a command in the editor
 fn run_editor_command(editor: &AnyUserData, cmd: &str, lua: &Lua) {
-    let cmd = cmd.replace('\'', "\\'").to_string();
-    if let [subcmd, arguments @ ..] = cmd.split(' ').collect::<Vec<&str>>().as_slice() {
-        let arguments = arguments.join("', '");
-        let code =
-            format!("(commands['{subcmd}'] or error('command not found'))({{'{arguments}'}})");
-        handle_lua_error(
-            subcmd,
-            lua.load(code).exec(),
-            &mut ged!(mut &editor).feedback,
-        );
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut quote = None;
+    let mut started = false;
+    for ch in cmd.chars() {
+        if let Some(delimiter) = quote {
+            if ch == delimiter {
+                quote = None;
+            } else {
+                word.push(ch);
+            }
+        } else if ch.is_whitespace() {
+            if started {
+                words.push(std::mem::take(&mut word));
+                started = false;
+            }
+        } else {
+            if !started && matches!(ch, '\'' | '"') {
+                quote = Some(ch);
+            } else {
+                word.push(ch);
+            }
+            started = true;
+        }
+    }
+    if quote.is_some() {
+        ged!(mut &editor).feedback = Feedback::Error("Unclosed quote in command".to_string());
+        return;
+    }
+    if started {
+        words.push(word);
+    }
+    if let [subcmd, arguments @ ..] = words.as_slice() {
+        let result = (|| {
+            let commands = lua.globals().get::<mlua::Table>("commands")?;
+            let command = commands.get::<Option<mlua::Function>>(subcmd.as_str())?;
+            let command = command.ok_or_else(|| RuntimeError("command not found".into()))?;
+            command.call(lua.create_sequence_from(arguments.iter().map(String::as_str))?)
+        })();
+        handle_lua_error(subcmd, result, &mut ged!(mut &editor).feedback);
     }
 }

@@ -433,15 +433,20 @@ impl Document {
     /// Create a new alternative cursor
     pub fn new_cursor(&mut self, loc: Loc) {
         if let Some(idx) = self.has_cursor(loc) {
+            self.commit();
             self.secondary_cursors.remove(idx);
         } else if self.out_of_range(loc.x, loc.y).is_ok() {
+            self.commit();
             self.secondary_cursors.push(loc);
         }
     }
 
     /// Clear all secondary cursors
     pub fn clear_cursors(&mut self) {
-        self.secondary_cursors.clear();
+        if !self.secondary_cursors.is_empty() {
+            self.commit();
+            self.secondary_cursors.clear();
+        }
     }
 
     /// Determine if there is a secondary cursor at a certain position

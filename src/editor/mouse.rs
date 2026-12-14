@@ -291,11 +291,12 @@ impl Editor {
             // Multi cursor behaviour
             KeyModifiers::CONTROL => {
                 if let MouseEventKind::Down(MouseButton::Left) = event.kind {
-                    if let MouseLocation::File(idx, loc) = self.find_mouse_location(lua, event) {
+                    if let MouseLocation::File(idx, mut loc) = self.find_mouse_location(lua, event) {
                         self.cache_old_ptr(&idx);
                         self.ptr.clone_from(&idx);
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
+                            loc.x = doc.character_idx(&loc);
                             doc.new_cursor(loc);
                             doc.commit();
                         }

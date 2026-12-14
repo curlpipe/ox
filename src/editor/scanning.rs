@@ -7,6 +7,7 @@ use crossterm::{
     event::{KeyCode as KCode, KeyModifiers as KMod},
     style::{Attribute, Print, SetAttribute, SetBackgroundColor as Bg},
 };
+use kaolinite::searching::Searcher;
 use kaolinite::utils::{Loc, Size};
 use mlua::Lua;
 
@@ -56,15 +57,17 @@ impl Editor {
                     (KMod::NONE, KCode::Enter) => done = true,
                     // Cancel operation
                     (KMod::NONE, KCode::Esc) => {
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        self.try_doc_mut().unwrap().cancel_selection();
+                        if !target.is_empty() {
+                            self.try_doc_mut().unwrap().move_to(&cache);
+                        }
                         return Err(OxError::Cancelled);
                     }
                     // Remove from the input string if the user presses backspace
                     (KMod::NONE, KCode::Backspace) => {
-                        target.pop();
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target, 0);
+                        if target.pop().is_some() {
+                            self.try_doc_mut().unwrap().move_to(&cache);
+                            self.next_match(&target, 0);
+                        }
                     }
                     // Add to the input string if the user presses a character
                     (KMod::NONE | KMod::SHIFT, KCode::Char(c)) => {
@@ -192,18 +195,32 @@ impl Editor {
         let into = self.prompt("With")?;
         let mut done = false;
         let Size { w, h } = size()?;
-        // Jump to match
-        // Include a match at the cursor when opening the replace menu.
-        let mut mtch = if let Some(m) = self.next_match(&target, 0) {
-            Some(m)
-        } else if let Some(m) = self.prev_match(&target) {
-            // Automatically move to previous match, keeping not of what that match is
-            // This happens if there are no matches further down the document, only above
-            Some(m)
+        // Check for a match spanning the cursor before searching either side of it.
+        let doc = self.try_doc_mut().unwrap();
+        let cursor = doc.char_loc();
+        let mut spanning = None;
+        if cursor.x > 0 {
+            if let Some(line) = doc.read_line(cursor.y) {
+                spanning = Searcher::new(&target)
+                    .lfinds(&line)
+                    .into_iter()
+                    .find(|found| {
+                        found.loc.x < cursor.x
+                            && cursor.x < found.loc.x + found.text.chars().count()
+                    });
+            }
+        }
+        let mut mtch = if let Some(found) = spanning {
+            doc.move_to(&Loc::at(found.loc.x + found.text.chars().count(), cursor.y));
+            doc.select_to(&Loc::at(found.loc.x, cursor.y));
+            Some(found.text)
         } else {
-            // Exit if there are no matches in the document
-            return Ok(());
+            self.next_match(&target, 0)
+                .or_else(|| self.prev_match(&target))
         };
+        if mtch.is_none() {
+            return Ok(());
+        }
         self.update_highlighter();
         // Enter into the replace menu
         while !done {

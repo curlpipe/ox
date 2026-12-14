@@ -361,7 +361,7 @@ impl Editor {
                 let msg =
                     "This document isn't saved, press Ctrl + Q to force quit or Esc to cancel";
                 let doc = &fcs[*ptr].doc;
-                if doc.event_mgmt.with_disk(&doc.take_snapshot()) || self.confirm(msg)? {
+                if doc.is_saved() || self.confirm(msg)? {
                     let (fcs, ptr) = self.files.get_atom_mut(self.ptr.clone()).unwrap();
                     fcs.remove(*ptr);
                     self.prev();

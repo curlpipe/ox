@@ -273,7 +273,7 @@ impl Editor {
         match (in_file_tree, in_terminal) {
             // Move cursor to location within file
             (false, false) => {
-                let Loc { x, y } = self.try_doc().unwrap().cursor_loc_in_screen()?;
+                let Loc { x, y } = self.try_doc()?.cursor_loc_in_screen()?;
                 for (ptr, rows, cols) in &self.render_cache.span {
                     if ptr == &self.ptr {
                         return Some(Loc {
@@ -755,7 +755,8 @@ impl Editor {
                 input.clone(),
                 " ".to_string().repeat(w)
             );
-            self.terminal.goto(prompt.len() + input.len() + 2, h);
+            let tab_width = config!(self.config, document).tab_width;
+            self.terminal.goto(width(&prompt, tab_width) + width(&input, tab_width) + 2, h);
             self.terminal.flush()?;
             // Handle events
             if let Some((modifiers, code)) =

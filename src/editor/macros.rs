@@ -16,7 +16,6 @@ pub struct MacroMan {
 impl MacroMan {
     /// Register an event
     pub fn register(&mut self, ev: CEvent) {
-        self.just_completed = false;
         let valid_event = matches!(ev, CEvent::Key(_) | CEvent::Mouse(_) | CEvent::Paste(_));
         if self.recording && valid_event {
             self.sequence.push(ev);
@@ -64,18 +63,20 @@ impl MacroMan {
 
     /// Get next event from macro man
     pub fn next(&mut self) -> Option<CEvent> {
+        self.just_completed = false;
+        if self.reps == 0 {
+            self.playing = false;
+        }
         if self.playing {
             let result = self.sequence.get(self.ptr).cloned();
             self.ptr += 1;
             if self.ptr >= self.sequence.len() {
                 self.reps = self.reps.saturating_sub(1);
-                self.playing = self.reps != 0;
                 self.ptr = 0;
                 self.just_completed = true;
             }
             result
         } else {
-            self.just_completed = false;
             None
         }
     }

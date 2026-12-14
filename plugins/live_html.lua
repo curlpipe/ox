@@ -1,12 +1,12 @@
 --[[
-Live HTML v0.2
+Live HTML v0.3
 
 As you develop a website, you can view it in your browser without needing to refresh with every change
 ]]--
 
 live_html = {
-    has_python = python_interop:installation() ~= nil,
-    has_flask_module = python_interop:has_module("flask"),
+    has_python = not shell.is_windows and python_interop:installation() ~= nil,
+    has_flask_module = not shell.is_windows and python_interop:has_module("flask"),
     entry_point = nil,
     tracking = {},
     pid = nil,
@@ -19,12 +19,29 @@ function live_html:ready()
 end
 
 function live_html:start()
-    -- Start up flask server
-    live_html.entry_point = editor.file_path
-    local command = string.format("python %s/livehtml.py '%s'", plugin_path, editor.file_path)
+    local path = editor.file_path
+    if not path then
+        return editor:display_error("Live HTML: save the current file before starting")
+    end
+    local script = plugin_path .. "/livehtml.py"
+    if not file_exists(script) then
+        return editor:display_error("Live HTML: helper script is unavailable")
+    end
+    local python = python_interop:executable()
+    if not python then
+        return editor:display_error("Live HTML: python or flask module not found")
+    end
+    local command = python .. " '" .. script:gsub("'", "'\\''")
+        .. "' '" .. path:gsub("'", "'\\''") .. "'"
+    self:stop()
     self.pid = shell:spawn(command)
-    -- Notify user of location
+    if not self.pid or self.pid == "" then
+        self.pid = nil
+        return editor:display_error("Live HTML: could not start the server")
+    end
+    self.entry_point = path
     editor:display_info("Running server on http://localhost:5000")
+    after(5, "live_html_refresh")
 end
 
 function live_html:stop()
@@ -34,6 +51,7 @@ function live_html:stop()
 end
 
 function live_html_refresh()
+    if not live_html.pid or not live_html.entry_point then return end
     local tracked_file_changed = false
     for _, v in ipairs(live_html.tracking) do
         if v == editor.file_name then
@@ -41,31 +59,38 @@ function live_html_refresh()
             break
         end
     end
+    local endpoint
     if editor.file_path == live_html.entry_point then
-        local contents = editor:get():gsub('"', '\\"'):gsub("\n", ""):gsub("`", "\\`")
-        live_html.last_request = contents
-        http.post("localhost:5000/update", contents)
+        live_html.last_request = editor:get()
+        endpoint = "update"
     elseif tracked_file_changed then
-        http.post("localhost:5000/forceupdate", live_html.last_request)
+        endpoint = "forceupdate"
+    end
+    if endpoint then
+        local _, status = shell:output({"curl", "--silent", "--fail", "--max-time", "2",
+            "--data-raw", live_html.last_request, "http://localhost:5000/" .. endpoint})
+        if status ~= 0 then
+            editor:display_error("Live HTML: could not refresh the server")
+        end
     end
 end
 
 commands["html"] = function(args)
-    -- Check dependencies
-    if live_html:ready() then
-        if args[1] == "start" then
-            -- Prevent duplicate server
-            live_html:stop()
-            -- Run the server
-            live_html:start()
-            after(5, "live_html_refresh")
-        elseif args[1] == "stop" then
-            live_html:stop()
-        elseif args[1] == "track" then
-            local file = args[2]
-            table.insert(live_html.tracking, file)
-            editor:display_info("Now tracking file " .. file)
+    if args[1] == "track" then
+        local file = args[2]
+        if not file or file == "" then
+            return editor:display_error("Usage: html track <file>")
         end
+        table.insert(live_html.tracking, file)
+        editor:display_info("Now tracking file " .. file)
+    elseif args[1] == "stop" then
+        live_html:stop()
+    elseif args[1] ~= "start" then
+        editor:display_error("Usage: html start | stop | track <file>")
+    elseif shell.is_windows then
+        editor:display_error("Live HTML: background servers are unavailable on Windows")
+    elseif live_html:ready() then
+        live_html:start()
     else
         editor:display_error("Live HTML: python or flask module not found")
     end
@@ -224,8 +249,10 @@ if __name__ == "__main__":
 ]]
 
 -- Write the livehtml script if not already there
-if not file_exists(plugin_path .. "/livehtml.py") then
+if not shell.is_windows and not file_exists(plugin_path .. "/livehtml.py") then
     local file = io.open(plugin_path .. "/livehtml.py", "w")
-    file:write(live_html_start)
-    file:close()    
+    if file then
+        file:write(live_html_start)
+        file:close()
+    end
 end

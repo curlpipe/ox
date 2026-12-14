@@ -90,22 +90,22 @@ shell = {
 function shell:run(cmd)
     -- Runs a command (silently) and return the exit code
     if self.is_windows then
-        cmd = cmd .. " > NUL 2>&1"
-        if windows_shell then
-            return (windows_shell(cmd))
-        end
-    else
-        cmd = cmd .. " > /dev/null 2>&1"
+        local _, status = process_output(cmd .. " > NUL 2>&1")
+        return status
     end
-    return select(3, os.execute(cmd))
+    return select(3, os.execute(cmd .. " > /dev/null 2>&1"))
 end
 
 function shell:output(command, stdout_only)
+    -- An argument list runs directly and returns stdout, exit status, and stderr.
+    if type(command) == "table" then
+        return process_output(command[1], {table.unpack(command, 2)})
+    end
     -- Run a shell command and capture stdout and stderr.
     if not stdout_only then command = command .. " 2>&1" end
-    if self.is_windows and windows_shell then
-        local _, output = windows_shell(command)
-        return output
+    if self.is_windows then
+        local output, status, err = process_output(command)
+        return status == -1 and err or output
     end
     local handle = io.popen(command)
     local output = handle:read("*a")
@@ -127,11 +127,12 @@ function shell:spawn(cmd)
 end
 
 function shell:kill(pid)
+    if pid == nil then return end
     if self.is_windows then
         editor:display_error("Shell spawning is unavailable on Windows")
         editor:rerender_feedback_line()
         return nil
-    elseif pid ~= nil then
+    else
         shell:run("kill " .. tostring(pid))
     end
 end
@@ -139,29 +140,25 @@ end
 -- Python interoperability tools
 python_interop = {}
 
+function python_interop:executable()
+    for _, python in ipairs({"python", "python3"}) do
+        local output, status, err = shell:output({python, "--version"})
+        if status == 0 and (output .. err):match("^Python %d") then return python end
+    end
+end
+
 function python_interop:installation()
-    local python_output = shell:output("python --version")
-    if python_output:find("Python") then
-        return 2
-    end
-
-    -- If 'python' didn't work, try 'python3'
-    local python3_output = shell:output("python3 --version")
-    if python3_output:find("Python") then
-        return 3
-    end
-
-    return nil
+    local python = self:executable()
+    if python then return python == "python3" and 3 or 2 end
 end
 
 function python_interop:has_module(module_name)
-    -- Use python -c "import <module>"
-    if shell:output("python -c \"import " .. module_name .. "\"") == "" then
-        return true
-    end
-
-    -- Try with python3 in case 'python' is python 2.x
-    return shell:output("python3 -c \"import " .. module_name .. "\"") == ""
+    if type(module_name) ~= "string" then return false end
+    local python = self:executable()
+    if not python then return false end
+    local _, status = shell:output({python, "-c",
+        "import importlib, sys; importlib.import_module(sys.argv[1])", module_name})
+    return status == 0
 end
 
 -- Behaviour for compiling / running projects

@@ -4,9 +4,8 @@ plugin_manager = {}
 
 -- Recognise both quoting styles for load_plugin calls, including indented calls.
 local function loads_plugin(line, plugin)
-    local double_quoted = '^%s*load_plugin%("' .. plugin .. '.lua"%)'
-    local single_quoted = "^%s*load_plugin%('" .. plugin .. ".lua'%)"
-    return line:match(double_quoted) or line:match(single_quoted)
+    local _, filename = line:match("^%s*load_plugin%(%s*(['\"])(.-)%1%s*%)")
+    return filename == plugin .. ".lua"
 end
 
 -- Install a plug-in
@@ -103,11 +102,11 @@ function plugin_manager:status()
     local list = ""
     for _, v in ipairs(builtins) do
         count = count + 1
-        list = list .. v:match("(.+).lua$") .. " "
+        list = list .. (v:match("(.+)%.lua$") or v) .. " "
     end
     for _, v in ipairs(plugins) do
         count = count + 1
-        list = list .. v:match("^.+[\\/](.+).lua$") .. " "
+        list = list .. (v:match("([^/\\]+)%.lua$") or v) .. " "
     end
     editor:display_info(tostring(count) .. " plug-ins installed: " .. list)
 end
@@ -141,21 +140,22 @@ function plugin_manager:download_plugin(plugin)
     if resp == "404: Not Found" then
         return "Plug-in not found in repository"
     end
-    if not resp or resp:match("^%s*$") or not load(resp, plugin, "t") then
+    if type(resp) ~= "string" or resp:match("^%s*$") or not load(resp, plugin, "t") then
         return "Download for " .. plugin .. " did not contain a valid Lua script"
     end
     -- Find the path to download it to
     local path = plugin_path .. "/" .. plugin .. ".lua"
     -- Create the plug-in directory if it doesn't already exist
-    if not dir_exists(plugin_path) then
+    local directory = path:match("^(.*)/[^/]+$")
+    if not dir_exists(directory) then
         local command
         if path_sep == '\\' then
-            command = 'mkdir "' .. plugin_path .. '"'
+            command = 'mkdir "' .. directory .. '"'
         else
-            command = "mkdir -p '" .. plugin_path:gsub("'", "'\\''") .. "'"
+            command = "mkdir -p '" .. directory:gsub("'", "'\\''") .. "'"
         end
         if shell:run(command) ~= 0 then
-            return "Failed to make directory at " .. plugin_path
+            return "Failed to make directory at " .. directory
         end
     end
     -- Write it to a file
@@ -209,8 +209,11 @@ function plugin_manager:append_to_config(plugin)
     if not file then
         return "Failed to open configuration file"
     end
-    file:write('load_plugin("' .. plugin .. '.lua")\n')
-    file:close()
+    local written, write_error = file:write('load_plugin("' .. plugin .. '.lua")\n')
+    local closed, close_error = file:close()
+    if not written or not closed then
+        return "Failed to write configuration file: " .. (write_error or close_error)
+    end
     return nil
 end
 
@@ -230,12 +233,18 @@ function plugin_manager:remove_from_config(plugin)
     file:close()
     -- Run through each line and only write back the non-offending lines
     file = io.open(path, "w")
+    if not file then return "Failed to open configuration file for writing" end
     for _, line in ipairs(lines) do
         if not loads_plugin(line, plugin) then
-            file:write(line .. "\n")
+            local written, err = file:write(line .. "\n")
+            if not written then
+                file:close()
+                return "Failed to write configuration file: " .. err
+            end
         end
     end
-    file:close()
+    local closed, err = file:close()
+    if not closed then return "Failed to close configuration file: " .. err end
     return nil
 end
 
@@ -266,7 +275,7 @@ function plugin_manager:latest_version(plugin)
     -- Download the plug-in's source
     local url = "https://raw.githubusercontent.com/curlpipe/ox/refs/heads/master/plugins/" .. plugin .. ".lua"
     local resp = http.get(url)
-    if resp == "404: Not Found" then return nil end
+    if type(resp) ~= "string" or resp == "404: Not Found" then return nil end
     -- Scan the remote source for its first version indicator.
     local version = nil
     for line in resp:gmatch("[^\r\n]+") do
@@ -281,6 +290,12 @@ function plugin_manager:latest_version(plugin)
 end
 
 commands["plugin"] = function(arguments)
+    if arguments[1] == "install" or arguments[1] == "uninstall" then
+        local name = arguments[2]
+        if not name or not (name:match("^[%w_-]+$") or name:match("^themes/[%w_-]+$")) then
+            return editor:display_error("Usage: plugin " .. arguments[1] .. " <name>")
+        end
+    end
     if arguments[1] == "install" then
         local result = plugin_manager:install(arguments[2])
         if not result then
@@ -295,12 +310,17 @@ commands["plugin"] = function(arguments)
         editor:display_info("Please wait whilst versions are checked...")
         editor:rerender_feedback_line()
         local outdated = {}
+        local unavailable = false
         for _, plugin in ipairs(plugins) do
             local name = plugin:match("([^/\\]+)%.lua$")
-            local local_copy = plugin_manager:local_version(name)
-            local latest_copy = plugin_manager:latest_version(name)
-            if local_copy ~= latest_copy then
-                table.insert(outdated, {name, local_copy, latest_copy})
+            if name then
+                local local_copy = plugin_manager:local_version(name)
+                local latest_copy = plugin_manager:latest_version(name)
+                if not latest_copy then
+                    unavailable = true
+                elseif local_copy ~= latest_copy then
+                    table.insert(outdated, {name, local_copy or "unknown", latest_copy})
+                end
             end
         end
         for _, data in ipairs(outdated) do
@@ -325,6 +345,12 @@ commands["plugin"] = function(arguments)
                 end
             end
         end
-        editor:display_info("Update check-up completed, you're all set")
+        if unavailable then
+            editor:display_warning("Could not check the latest version of some plug-ins")
+        else
+            editor:display_info("Update check-up completed, you're all set")
+        end
+    else
+        editor:display_error("Usage: plugin install | uninstall | status | update")
     end
 end

@@ -208,6 +208,29 @@ impl Document {
         let previous_cr = range.start > 0 && self.file.char(range.start - 1) == '\r';
         let joins_crlf = previous_cr && self.file.line_to_char(first) == range.start;
         let start = range.start;
+        // Cursor placement can change since the last commit without changing the text.
+        if let Some(snapshot) = self.event_mgmt.ptr.and_then(|ptr| self.event_mgmt.history.get_mut(ptr)) {
+            if snapshot.content.is_instance(&self.file) {
+                snapshot.secondary_cursors.clone_from(&self.secondary_cursors);
+            }
+        }
+        let mut cursor_offsets = Vec::new();
+        if !self.secondary_cursors.is_empty() {
+            let inserted = text.chars().count();
+            for loc in &self.secondary_cursors {
+                let offset = match self.file.get_line(loc.y) {
+                    Some(line) => self.file.line_to_char(loc.y) + loc.x.min(line.len_chars()),
+                    None => self.file.len_chars(),
+                };
+                cursor_offsets.push(if offset >= range.end {
+                    offset - range.len() + inserted
+                } else if offset >= start {
+                    start
+                } else {
+                    offset
+                });
+            }
+        }
         if !range.is_empty() {
             self.file.remove(range);
         }
@@ -263,6 +286,10 @@ impl Document {
         }
 
         self.move_to_file_char(cursor);
+        for (loc, offset) in self.secondary_cursors.iter_mut().zip(cursor_offsets) {
+            let y = self.file.char_to_line(offset);
+            *loc = Loc::at(offset - self.file.line_to_char(y), y);
+        }
     }
 
     /// Map an absolute rope offset back to a prepared cursor position.

@@ -8,6 +8,7 @@ use ropey::Rope;
 pub struct Snapshot {
     pub content: Rope,
     pub cursor: Cursor,
+    pub secondary_cursors: Vec<Loc>,
 }
 
 /// Represents an editing event.
@@ -112,25 +113,32 @@ impl Document {
         Snapshot {
             content: self.file.clone(),
             cursor: self.cursor,
+            secondary_cursors: self.secondary_cursors.clone(),
         }
     }
 
     pub fn apply_snapshot(&mut self, snapshot: Snapshot) {
         self.file = snapshot.content;
         self.cursor = snapshot.cursor;
+        self.secondary_cursors = snapshot.secondary_cursors;
         self.update_eol();
         self.reload_lines();
         self.bring_cursor_in_viewport();
         self.char_ptr = self.character_idx(&snapshot.cursor.loc);
         self.old_cursor = self.cursor.loc.x;
     }
+
+    #[must_use]
+    pub fn is_saved(&self) -> bool {
+        self.event_mgmt.with_disk_content(&self.file)
+    }
 }
 
 impl EventMgmt {
     /// Compare document contents, including snapshots that share a rope root.
-    fn matches_snapshot(&self, index: usize, snapshot: &Snapshot) -> bool {
+    fn matches_content(&self, index: usize, content: &Rope) -> bool {
         self.history.get(index).is_some_and(|previous| {
-            previous.content.is_instance(&snapshot.content) || previous.content == snapshot.content
+            previous.content.is_instance(content) || &previous.content == content
         })
     }
 
@@ -148,7 +156,7 @@ impl EventMgmt {
     pub fn commit(&mut self, snapshot: Snapshot) {
         // Only commit when previous snapshot differs
         let ptr = self.ptr.unwrap_or(0);
-        if !self.matches_snapshot(ptr, &snapshot) {
+        if !self.matches_content(ptr, &snapshot.content) {
             self.clear_redo();
             self.history.push(snapshot);
             self.ptr = Some(self.history.len().saturating_sub(1));
@@ -166,16 +174,20 @@ impl EventMgmt {
     /// A way to query whether we're currently up to date with the disk
     #[must_use]
     pub fn with_disk(&self, snapshot: &Snapshot) -> bool {
+        self.with_disk_content(&snapshot.content)
+    }
+
+    fn with_disk_content(&self, content: &Rope) -> bool {
         if self.force_not_with_disk {
             false
         } else if let Some(saved) = &self.saved_content {
-            saved.is_instance(&snapshot.content) || saved == &snapshot.content
+            saved.is_instance(content) || saved == content
         } else if let Some(disk) = self.on_disk {
-            self.matches_snapshot(disk, snapshot)
+            self.matches_content(disk, content)
         } else if self.history.is_empty() {
             true
         } else {
-            self.matches_snapshot(0, snapshot)
+            self.matches_content(0, content)
         }
     }
 
@@ -192,7 +204,7 @@ impl EventMgmt {
     pub fn redo(&mut self, snapshot: &Snapshot) -> Option<Snapshot> {
         let ptr = self.ptr?;
         // An edit since the undo discards the redo stack.
-        if !self.matches_snapshot(ptr, snapshot) {
+        if !self.matches_content(ptr, &snapshot.content) {
             self.clear_redo();
         }
         let next = self.history.get(ptr + 1)?.clone();
