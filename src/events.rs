@@ -1,7 +1,75 @@
 use crate::{ged, handle_lua_error, CEvent, Editor, Feedback, KeyEvent, KeyEventKind, Result};
+use crate::editor::{allowed_by_multi_cursor, handle_multiple_cursors, DocumentMouse};
+use crate::{handle_event, run_editor_command};
 use crossterm::event::{KeyCode, KeyModifiers, poll, read};
 use mlua::{AnyUserData, Lua};
 use std::time::Duration;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EditorInput {
+    Terminal(CEvent),
+    DocumentMouse(DocumentMouse),
+}
+
+pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
+    // Render if necessary
+    {
+        let mut editor = ged!(mut &editor);
+        if !editor.macro_man.playing || editor.macro_man.just_completed {
+            editor.render(lua)?;
+        }
+    }
+
+    // Get an event
+    let event = match wait_for_event(editor, lua)? {
+        EditorInput::Terminal(event) => event,
+        EditorInput::DocumentMouse(mouse) => {
+            let mut editor = ged!(mut &editor);
+            if let Some(doc) = editor.try_doc_mut() {
+                mouse.apply(doc);
+                editor.needs_rerender = true;
+                editor.update_highlighter();
+            }
+            return Ok(());
+        }
+    };
+
+    // Update macro state
+    {
+        let mut editor = ged!(mut &editor);
+        let macros = &mut editor.macro_man;
+        // A macro command can discard its invoking key and any prompt input.
+        macros.event_start = Some(macros.sequence.len());
+        macros.register(event.clone());
+    }
+    // Handle the event
+    handle_event(editor, &event, lua)?;
+
+    // Deal with multiple cursors if present
+    if allowed_by_multi_cursor(&event)
+        && ged!(&editor).active
+        && ged!(&editor)
+            .try_doc()
+            .is_some_and(|doc| !doc.secondary_cursors.is_empty())
+    {
+        handle_multiple_cursors(editor, &event, lua)?;
+    }
+
+    // Update syntax highlighter
+    ged!(mut &editor).update_highlighter();
+
+    // Check if there is a command to run
+    let command = ged!(&editor).command.clone();
+    if let Some(command) = command {
+        run_editor_command(editor, &command, lua);
+    }
+
+    // Reset macro state
+    let mut editor = ged!(mut &editor);
+    editor.command = None;
+    editor.macro_man.event_start = None;
+    Ok(())
+}
 
 #[allow(unused_variables)]
 pub fn term_force(editor: &AnyUserData) -> bool {
@@ -28,7 +96,7 @@ pub fn hold_event(editor: &AnyUserData) -> (bool, bool) {
 }
 
 #[allow(unused_variables)]
-pub fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<CEvent> {
+fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<EditorInput> {
     loop {
         // While waiting for an event to come along, service the task manager
         if !mm_active(editor) {
@@ -66,10 +134,10 @@ pub fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<CEvent> {
         // Block certain events from passing through
         if !matches!(
             event,
-            CEvent::Key(KeyEvent {
+            EditorInput::Terminal(CEvent::Key(KeyEvent {
                 kind: KeyEventKind::Release,
                 ..
-            })
+            }))
         ) {
             return Ok(event);
         }
@@ -80,7 +148,7 @@ pub fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<CEvent> {
 pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
     loop {
         // Attempt to get an event
-        let Some(event) = get_event(editor) else {
+        let Some(EditorInput::Terminal(event)) = get_event(editor) else {
             // No event available, back to the beginning
             continue;
         };
@@ -99,7 +167,10 @@ pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
 }
 
 // Find out where to source an event from and source it
-pub fn get_event(editor: &mut Editor) -> Option<CEvent> {
+fn get_event(editor: &mut Editor) -> Option<EditorInput> {
+    if editor.macro_man.playing && editor.macro_man.ptr == 0 {
+        editor.last_click = None;
+    }
     if let Some(ev) = editor.macro_man.next() {
         // Take from macro man
         Some(ev)
@@ -117,7 +188,7 @@ pub fn get_event(editor: &mut Editor) -> Option<CEvent> {
                 }
             }
         }
-        Some(event)
+        Some(EditorInput::Terminal(event))
     } else {
         None
     }

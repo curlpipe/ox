@@ -96,6 +96,7 @@ impl LuaUserData for Editor {
             }
         });
         fields.add_field_method_get("cwd", |_, _| Ok(get_cwd()));
+        fields.add_field_method_get("config_path", |_, editor| Ok(editor.config_path.clone()));
         fields.add_field_method_get("macro_recording", |_, editor| {
             Ok(editor.macro_man.recording)
         });
@@ -382,19 +383,19 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("cut", |_, editor, ()| {
             editor.plugin_active = true;
-            if let Err(err) = editor.cut() {
-                editor.feedback = Feedback::Error(err.to_string());
-            } else {
-                editor.feedback = Feedback::Info("Text cut to clipboard".to_owned());
+            match editor.cut() {
+                Ok(true) => editor.feedback = Feedback::Info("Text cut to clipboard".to_owned()),
+                Ok(false) => (),
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
             }
             editor.plugin_active = false;
             Ok(())
         });
         methods.add_method_mut("copy", |_, editor, ()| {
-            if let Err(err) = editor.copy() {
-                editor.feedback = Feedback::Error(err.to_string());
-            } else {
-                editor.feedback = Feedback::Info("Text copied to clipboard".to_owned());
+            match editor.copy() {
+                Ok(true) => editor.feedback = Feedback::Info("Text copied to clipboard".to_owned()),
+                Ok(false) => (),
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
             }
             Ok(())
         });
@@ -402,7 +403,12 @@ impl LuaUserData for Editor {
         methods.add_method_mut(
             "insert_at",
             |_, editor, (text, x, y): (String, usize, usize)| {
-                if editor.try_doc().is_some() {
+                if let Some(doc) = editor.try_doc() {
+                    if y == 0 || (doc.out_of_range(x, y - 1).is_err()
+                        && !(x == 0 && y - 1 == doc.len_lines())) {
+                        editor.feedback = Feedback::Error("Insert position is out of range".into());
+                        return Ok(());
+                    }
                     editor.plugin_active = true;
                     let y = y.saturating_sub(1);
                     let location = editor.try_doc().unwrap().char_loc();
@@ -424,7 +430,11 @@ impl LuaUserData for Editor {
             },
         );
         methods.add_method_mut("remove_at", |_, editor, (x, y): (usize, usize)| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || doc.out_of_range(x, y - 1).is_err() {
+                    editor.feedback = Feedback::Error("Remove position is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -443,7 +453,11 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("insert_line_at", |_, editor, (text, y): (String, usize)| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || y - 1 > doc.len_lines() {
+                    editor.feedback = Feedback::Error("Insert row is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -474,7 +488,11 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("remove_line_at", |_, editor, y: usize| {
-            if editor.try_doc().is_some() {
+            if let Some(doc) = editor.try_doc() {
+                if y == 0 || y - 1 >= doc.len_lines() {
+                    editor.feedback = Feedback::Error("Remove row is out of range".into());
+                    return Ok(());
+                }
                 editor.plugin_active = true;
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
@@ -570,6 +588,11 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
+        methods.add_method("absolute_path", |_, _, path: String| {
+            Ok(get_absolute_path(&path).or_else(|| {
+                std::path::absolute(path).ok().map(|path| path.to_string_lossy().into_owned())
+            }))
+        });
         // Document management
         methods.add_method_mut("previous_tab", |_, editor, ()| {
             editor.prev();
@@ -634,6 +657,7 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("commit", |_, editor, ()| {
+            if editor.macro_man.playing { return Ok(()); }
             if let Some(doc) = editor.try_doc_mut() {
                 doc.commit();
             }
@@ -641,6 +665,7 @@ impl LuaUserData for Editor {
         });
         // Split management
         methods.add_method_mut("open_split_up", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -653,6 +678,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_down", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -665,6 +691,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_left", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files
@@ -677,6 +704,7 @@ impl LuaUserData for Editor {
             }
         });
         methods.add_method_mut("open_split_right", |_, editor, file: String| {
+            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
             if let Ok(fc) = editor.open_fc(&file) {
                 editor.ptr = editor
                     .files

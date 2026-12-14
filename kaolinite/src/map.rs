@@ -197,7 +197,7 @@ pub fn form_map(st: &str, tab_width: usize) -> (DblUsize, DblUsize) {
 }
 
 /// Collect width exceptions in display and character coordinates.
-pub(crate) fn form_width_maps(st: &str, tab_width: usize) -> (DblUsize, DblUsize, DblUsize) {
+pub fn form_width_maps(st: &str, tab_width: usize) -> (DblUsize, DblUsize, DblUsize) {
     if st.is_ascii() {
         let mut tabs = SmallVec::new();
         for (index, _) in st.match_indices('\t') {

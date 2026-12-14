@@ -1,4 +1,5 @@
-use crate::editor::FileLayout;
+use crate::editor::{DocumentMouse, FileLayout};
+use crate::events::EditorInput;
 /// For handling mouse events
 use crate::{config, Result};
 use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
@@ -23,6 +24,29 @@ enum MouseLocation {
 }
 
 impl Editor {
+    pub fn handle_mouse_event(&mut self, lua: &Lua, event: MouseEvent) -> Result<()> {
+        // Record the selection that the gesture produced in the active document if macro man is recording.
+        let record = self.macro_man.recording
+            && matches!(
+                event.kind,
+                MouseEventKind::Down(MouseButton::Left | MouseButton::Right)
+                    | MouseEventKind::Drag(MouseButton::Left | MouseButton::Right)
+            )
+            && matches!(self.find_mouse_location(lua, event), MouseLocation::File(ptr, _) if ptr == self.ptr);
+        
+        // Apply the mouse event
+        self.apply_mouse_event(lua, event)?;
+
+        // Actually record the final position the mouse ended up if we're recording a macro
+        if record {
+            if let Some(doc) = self.try_doc() {
+                let mouse = DocumentMouse::capture(doc);
+                self.macro_man.sequence.push(EditorInput::DocumentMouse(mouse));
+            }
+        }
+        Ok(())
+    }
+
     /// Finds the position of the mouse within the viewport
     fn find_mouse_location(&mut self, lua: &Lua, event: MouseEvent) -> MouseLocation {
         // Calculate various things beforehand
@@ -87,7 +111,7 @@ impl Editor {
                         MouseLocation::Out
                     }
                 }
-                Some(FileLayout::FileTree) => MouseLocation::FileTree(row),
+                Some(FileLayout::FileTree) => MouseLocation::FileTree(row + self.render_cache.file_tree_offset),
                 Some(FileLayout::Terminal(_)) => MouseLocation::Terminal(idx),
                 _ => MouseLocation::Out,
             }
@@ -98,7 +122,7 @@ impl Editor {
 
     /// Handles a mouse event (dragging / clicking)
     #[allow(clippy::too_many_lines)]
-    pub fn handle_mouse_event(&mut self, lua: &Lua, event: MouseEvent) -> Result<()> {
+    fn apply_mouse_event(&mut self, lua: &Lua, event: MouseEvent) -> Result<()> {
         match event.modifiers {
             KeyModifiers::NONE => match event.kind {
                 // Single click

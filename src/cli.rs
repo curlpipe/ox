@@ -1,7 +1,7 @@
 /// Utilities for dealing with the command line interface of Ox
 use jargon_args::{Jargon, Key};
 use std::io;
-use std::io::BufRead;
+use std::io::{IsTerminal, Read};
 
 /// Holds the version number of the crate
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -18,7 +18,7 @@ OPTIONS:
   --config [path], -c [path]   : Specify the configuration file
   --readonly, -r               : Prevent opened files from writing
   --filetype [name], -f [name] : Set the file type of files opened
-  --stdin                      : Reads file from the stdin
+  Piped input is opened automatically.
   --config-assist              : Activate the configuration assistant
 
 EXAMPLES:
@@ -28,18 +28,19 @@ EXAMPLES:
   ox /home/user/docs/test.txt
   ox -c config.lua test.txt
   ox -r -c ~/.config/.oxrc -f Lua my_file.lua
-  tree | ox -r --stdin
+  tree | ox -r
   ox --config-assist\
 ";
 
 /// Read from the standard input
-pub fn get_stdin() -> String {
-    let mut input = String::new();
-    for line in io::stdin().lock().lines() {
-        input.push_str(&line.unwrap_or_default());
-        input.push('\n');
+pub fn get_stdin(explicit: bool) -> io::Result<Option<String>> {
+    let stdin = io::stdin();
+    if !explicit && stdin.is_terminal() {
+        return Ok(None);
     }
-    input
+    let mut input = Vec::new();
+    stdin.lock().read_to_end(&mut input)?;
+    Ok((explicit || !input.is_empty()).then(|| String::from_utf8_lossy(&input).into_owned()))
 }
 
 /// Flags for command line interface

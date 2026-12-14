@@ -30,6 +30,7 @@ impl Document {
             tab_map: CharMap::default(),
             zero_map: CharMap::default(),
             file_name: None,
+            disk_stamp: None,
             cursor: Cursor::default(),
             offset: Loc::default(),
             size,
@@ -57,13 +58,16 @@ impl Document {
         let file_name = file_name.into();
         let full_path = std::fs::canonicalize(&file_name)?;
         let mut builder = RopeBuilder::new();
-        read_rope(File::open(&full_path)?, &mut builder)?;
+        let source = File::open(&full_path)?;
+        let metadata = source.metadata()?;
+        let disk_stamp = metadata.modified().ok().map(|modified| (metadata.len(), modified));
+        read_rope(source, &mut builder)?;
         let file = builder.finish();
         Ok(Self {
             info: DocumentInfo {
                 loaded_to: 0,
                 eol: file.line(file.len_lines() - 1).len_bytes() != 0,
-                read_only: false,
+                read_only: metadata.permissions().readonly(),
             },
             file,
             lines: vec![],
@@ -71,6 +75,7 @@ impl Document {
             tab_map: CharMap::default(),
             zero_map: CharMap::default(),
             file_name: Some(canonical_path_name(&full_path)),
+            disk_stamp,
             cursor: Cursor::default(),
             offset: Loc::default(),
             size,
@@ -91,12 +96,36 @@ impl Document {
         if self.info.read_only {
             Err(Error::ReadOnlyFile)
         } else if let Some(file_name) = &self.file_name {
-            self.save_as(file_name)?;
-            self.event_mgmt.disk_write(&self.take_snapshot());
+            let file = match File::options().read(true).write(true).open(file_name) {
+                Ok(file) => {
+                    let metadata = file.metadata()?;
+                    if self.disk_stamp != Some((metadata.len(), metadata.modified()?)) {
+                        return Err(Error::ChangedOnDisk);
+                    }
+                    file.set_len(0)?;
+                    file
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound && self.disk_stamp.is_none() => {
+                    File::create_new(file_name)?
+                }
+                Err(err) if err.kind() == io::ErrorKind::NotFound => return Err(Error::ChangedOnDisk),
+                Err(err) => return Err(err.into()),
+            };
+            self.write_file(file)?;
+            self.mark_saved();
             Ok(())
         } else {
             Err(Error::NoFileName)
         }
+    }
+
+    /// Update the disk baseline after saving or assigning a newly saved filename.
+    pub fn mark_saved(&mut self) {
+        self.disk_stamp = self.file_name.as_ref().and_then(|name| {
+            let metadata = std::fs::metadata(name).ok()?;
+            Some((metadata.len(), metadata.modified().ok()?))
+        });
+        self.event_mgmt.disk_write(&self.take_snapshot());
     }
 
     /// Save to a specified file.

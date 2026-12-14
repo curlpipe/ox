@@ -24,6 +24,7 @@ pub use disk::DocumentInfo;
 pub struct Document {
     /// The file name of the document opened
     pub file_name: Option<String>,
+    disk_stamp: Option<(u64, std::time::SystemTime)>,
     /// The rope of the document to facilitate reading and writing to disk
     pub file: Rope,
     /// Cache of all the loaded lines in this document
@@ -153,7 +154,7 @@ impl Document {
 
     /// Find the next match. Prepare its line for editing only if a match is found.
     pub fn next_match(&mut self, regex: &str, inc: usize) -> Option<Match> {
-        let mut srch = Searcher::new(regex);
+        let mut srch = Searcher::new(regex).with_capture_fallback();
         let y = self.loc().y;
         let start = self.char_ptr + inc;
         // Check the remaining portion of the current line first.
@@ -191,7 +192,7 @@ impl Document {
     /// Function to search the document to find the previous occurance of a regex
     pub fn prev_match(&mut self, regex: &str) -> Option<Match> {
         // Prepare
-        let mut srch = Searcher::new(regex);
+        let mut srch = Searcher::new(regex).with_capture_fallback();
         // Check current line for matches
         let current = self.lines.get(self.loc().y)?;
         let byte = Searcher::char_to_raw(self.char_ptr, current);
@@ -214,8 +215,15 @@ impl Document {
     /// Will error if the replacement failed to be executed.
     pub fn replace(&mut self, loc: Loc, target: &str, into: &str) -> Result<()> {
         let start = self.edit_position(loc)?;
-        let end_x = loc.x.checked_add(target.chars().count()).ok_or(Error::OutOfRange)?;
-        let end = self.edit_position(Loc::at(end_x, loc.y))?;
+        let count = target.chars().count();
+        let end = start.checked_add(count).ok_or(Error::OutOfRange)?;
+        let end_x = loc.x.checked_add(count).ok_or(Error::OutOfRange)?;
+        // A multiline replacement must match the stored text, including its separators.
+        if self.out_of_range(end_x, loc.y).is_err()
+            && self.file.get_slice(start..end).is_none_or(|text| text != target)
+        {
+            return Err(Error::OutOfRange);
+        }
         self.edit_text(start..end, into, start + into.chars().count());
         Ok(())
     }
@@ -225,7 +233,7 @@ impl Document {
         if self.info.read_only {
             return;
         }
-        let mut searcher = Searcher::new(target);
+        let mut searcher = Searcher::new(target).with_capture_fallback();
         self.commit();
         for y in (0..self.len_lines()).rev() {
             let Some(line) = self.read_line(y) else {

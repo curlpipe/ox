@@ -23,6 +23,7 @@ impl Editor {
         // Gather data
         let editor_bg = Bg(config!(self.config, colors).editor_bg.to_color()?);
         let cache = self.try_doc().unwrap().char_loc();
+        let selection = self.try_doc().unwrap().cursor.selection_end;
         // Prompt for a search term
         let mut target = String::new();
         let mut done = false;
@@ -57,8 +58,9 @@ impl Editor {
                     (KMod::NONE, KCode::Enter) => done = true,
                     // Cancel operation
                     (KMod::NONE, KCode::Esc) => {
-                        if !target.is_empty() {
-                            self.try_doc_mut().unwrap().move_to(&cache);
+                        if let Some(doc) = self.try_doc_mut() {
+                            doc.move_to(&cache);
+                            doc.cursor.selection_end = selection;
                         }
                         return Err(OxError::Cancelled);
                     }
@@ -82,6 +84,21 @@ impl Editor {
 
         // If no target is given, do nothing
         if target.is_empty() {
+            if let Some(doc) = self.try_doc_mut() {
+                doc.move_to(&cache);
+                doc.cursor.selection_end = selection;
+            }
+            return Ok(());
+        }
+        if let Err(err) = synoptic::Regex::new(&target) {
+            if let Some(doc) = self.try_doc_mut() {
+                doc.move_to(&cache);
+                doc.cursor.selection_end = selection;
+            }
+            let message = err.to_string();
+            self.feedback = crate::ui::Feedback::Error(
+                message.lines().last().unwrap_or("Invalid search pattern").to_owned(),
+            );
             return Ok(());
         }
 
@@ -117,8 +134,11 @@ impl Editor {
                     // On return or escape key, exit menu
                     (KMod::NONE, KCode::Enter) => done = true,
                     (KMod::NONE, KCode::Esc) => {
-                        self.try_doc_mut().unwrap().move_to(&cache);
-                        done = true;
+                        if let Some(doc) = self.try_doc_mut() {
+                            doc.move_to(&cache);
+                            doc.cursor.selection_end = selection;
+                        }
+                        return Ok(());
                     }
                     // On left key, move to the previous match in the document
                     (KMod::NONE, KCode::Left) => std::mem::drop(self.prev_match(&target)),
@@ -192,6 +212,13 @@ impl Editor {
         if target.is_empty() {
             return Ok(());
         }
+        if let Err(err) = synoptic::Regex::new(&target) {
+            let message = err.to_string();
+            self.feedback = crate::ui::Feedback::Error(
+                message.lines().last().unwrap_or("Invalid replace pattern").to_owned(),
+            );
+            return Ok(());
+        }
         let into = self.prompt("With")?;
         let mut done = false;
         let Size { w, h } = size()?;
@@ -202,6 +229,7 @@ impl Editor {
         if cursor.x > 0 {
             if let Some(line) = doc.read_line(cursor.y) {
                 spanning = Searcher::new(&target)
+                    .with_capture_fallback()
                     .lfinds(&line)
                     .into_iter()
                     .find(|found| {

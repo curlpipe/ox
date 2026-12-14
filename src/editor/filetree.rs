@@ -383,6 +383,7 @@ impl Editor {
             let other = 1.0 - width as f64;
             // Set up file tree values
             self.old_ptr = self.ptr.clone();
+            self.render_cache.file_tree_offset = 0;
             if let Some(cwd) = get_cwd() {
                 if let Ok(FileTree::Dir { path, files }) = FileTree::build(&cwd) {
                     self.file_tree_selection = Some(path.clone());
@@ -512,12 +513,17 @@ impl Editor {
             temp.insert(0, 1);
             self.ptr = temp;
             // Perform open operation
-            self.open(file_name)?;
-            self.next();
-            self.update_cwd();
+            let result = self.open(file_name);
+            if result.is_ok() {
+                self.next();
+                self.update_cwd();
+            }
             // If we don't want to move focus, then move focus back to the file tree
             if !move_focus {
                 self.ptr = ptr_cache;
+            }
+            if !matches!(result, Err(OxError::AlreadyOpen { .. })) {
+                result?;
             }
         }
         Ok(())
@@ -590,7 +596,7 @@ impl Editor {
     /// Create a new file / folder
     pub fn file_tree_new(&mut self) -> Result<()> {
         let path = self.path_prompt()?;
-        if path.ends_with(std::path::MAIN_SEPARATOR) {
+        if path.ends_with(std::path::is_separator) {
             std::fs::create_dir_all(path)?;
             self.file_tree_refresh();
             self.feedback = Feedback::Info("Folder created".to_string());
@@ -611,11 +617,26 @@ impl Editor {
     /// Delete a file
     pub fn file_tree_delete(&mut self) -> Result<()> {
         if let Some(file_name) = &self.file_tree_selection.clone() {
-            let prompt =
-                self.prompt(format!("Are you sure you wish to delete {file_name} (y/n)"))?;
-            if prompt == "y" {
+            let path = get_absolute_path(file_name).unwrap_or_else(|| file_name.clone());
+            let open = self.files.find(vec![], &path).is_some();
+            let question = if open {
+                format!("Delete {file_name} and close its open tabs without saving? [y/N]")
+            } else {
+                format!("Delete {file_name}? [y/N]")
+            };
+            let prompt = self.prompt(question)?;
+            if prompt.trim().eq_ignore_ascii_case("y") {
                 if file_or_dir(file_name) == "file" {
                     std::fs::remove_file(file_name)?;
+                    while let Some((pane, index)) = self.files.find(vec![], &path) {
+                        if let Some((tabs, selected)) = self.files.get_atom_mut(pane) {
+                            tabs.remove(index);
+                            *selected = if *selected > index { *selected - 1 } else {
+                                (*selected).min(tabs.len().saturating_sub(1))
+                            };
+                        }
+                    }
+                    self.new_if_empty()?;
                     self.file_tree_refresh();
                     self.file_tree_select_up();
                     self.feedback = Feedback::Info("File deleted".to_string());
@@ -634,9 +655,29 @@ impl Editor {
         if let Some(old_file) = &self.file_tree_selection.clone() {
             let path = self.path_prompt()?;
             if file_or_dir(old_file) == "file" {
-                std::fs::copy(old_file, path.clone())?;
+                let mut source = std::fs::File::open(old_file)?;
+                let permissions = source.metadata()?.permissions();
+                let mut dest = match std::fs::File::create_new(&path) {
+                    Ok(file) => file,
+                    Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
+                        self.feedback = Feedback::Error("File exists".into());
+                        return Ok(());
+                    }
+                    Err(err) => return Err(err.into()),
+                };
+                let result = std::io::copy(&mut source, &mut dest)
+                    .and_then(|_| dest.set_permissions(permissions));
+                if let Err(err) = result {
+                    drop(dest);
+                    let _ = std::fs::remove_file(&path);
+                    return Err(err.into());
+                }
                 self.file_tree_refresh();
-                self.file_tree_selection = Some(path.clone());
+                if let Some(path) = get_absolute_path(&path) {
+                    if self.file_tree.as_ref().is_some_and(|tree| tree.flatten().contains(&path)) {
+                        self.file_tree_selection = Some(path);
+                    }
+                }
                 self.feedback = Feedback::Info("File copied".to_string());
             } else {
                 self.feedback = Feedback::Error("Not a file".to_string());
@@ -651,6 +692,8 @@ impl Editor {
             let path = self.path_prompt()?;
             std::fs::rename(old_file, &path)?;
             let path = get_absolute_path(&path).unwrap_or(path);
+            let cfg = &self.config;
+            let document = config!(cfg, document);
             self.files.for_each_file_mut(&mut |file| {
                 let Some(name) = &file.doc.file_name else { return };
                 let Ok(absolute) = std::path::absolute(name) else { return };
@@ -661,6 +704,12 @@ impl Editor {
                     Path::new(&path).join(suffix).to_string_lossy().into_owned()
                 };
                 file.doc.file_name = Some(new_name);
+                file.file_type = document.file_types.identify(&mut file.doc);
+                file.highlighter = file.file_type.as_ref().map_or_else(
+                    || synoptic::Highlighter::new(document.tab_width),
+                    |kind| kind.get_highlighter(cfg, document.tab_width),
+                );
+                file.highlighter.run(&file.doc.lines);
             });
             self.file_tree_refresh();
             self.file_tree_selection = Some(path.clone());

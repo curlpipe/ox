@@ -16,10 +16,10 @@ use config::{
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
-use editor::{allowed_by_multi_cursor, handle_multiple_cursors, Editor, FileTypes};
+use editor::{Editor, FileTypes};
 use error::{OxError, Result};
-use events::wait_for_event;
-use kaolinite::event::{Error as KError, Event};
+use events::process_input;
+use kaolinite::event::Error as KError;
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
 use kaolinite::Loc;
@@ -47,11 +47,16 @@ fn main() {
 
     // Handle help and version options
     cli.basic_options();
+    let stdin = if cli.flags.config_assist && !cli.flags.stdin {
+        None
+    } else {
+        cli::get_stdin(cli.flags.stdin).unwrap_or_else(|err| panic!("Could not read stdin: {err}"))
+    };
 
     // Activate configuration assistant if applicable
     let mut user_config = Config::get_user_provided_config(&cli.config_path);
     let no_config = user_config.is_none();
-    if no_config || cli.flags.config_assist {
+    if (no_config && stdin.is_none()) || cli.flags.config_assist {
         if let Err(err) = Assistant::run(no_config) {
             panic!("{err:?}");
         }
@@ -59,14 +64,14 @@ fn main() {
     }
 
     // Run the editor
-    let result = run(&cli, user_config);
+    let result = run(&cli, user_config, stdin);
     if let Err(err) = result {
         panic!("{err:?}");
     }
 }
 /// Run the editor
 #[allow(clippy::too_many_lines)]
-fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
+fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<String>) -> Result<()> {
     // Create lua interpreter
     let lua = Lua::new();
 
@@ -147,20 +152,20 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     ged!(mut &editor).files.move_to(current_ptr, 0);
 
     // Handle stdin if applicable
-    if cli.flags.stdin {
-        let stdin = cli::get_stdin();
+    if let Some(stdin) = stdin {
         let mut holder = ged!(mut &editor);
         holder.blank()?;
         let current_ptr = holder.ptr.clone();
         let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
-        let this_doc = (*current + 1).min(tabs.len() - 1);
-        let file = &mut tabs[this_doc];
+        *current = tabs.len() - 1;
+        let file = &mut tabs[*current];
         let doc = &mut file.doc;
-        doc.exe(Event::Insert(Loc { x: 0, y: 0 }, stdin))?;
+        doc.edit_text(0..doc.file.len_chars(), &stdin, 0);
         doc.load_to(doc.size.h);
         file.highlighter.run(&doc.lines);
         if cli.flags.read_only {
             doc.info.read_only = true;
+            doc.mark_saved();
         }
     }
 
@@ -178,43 +183,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>) -> Result<()> {
     ged!(&editor).update_cwd();
     ged!(mut &editor).init()?;
     while ged!(&editor).active {
-        // Render (unless a macro is being played, in which case, don't bother)
-        if !ged!(&editor).macro_man.playing || ged!(&editor).macro_man.just_completed {
-            ged!(mut &editor).render(&lua)?;
-        }
-
-        // Wait for an event
-        let event = wait_for_event(&editor, &lua)?;
-
-        // Handle the event
-        {
-            let mut editor = ged!(mut &editor);
-            let macros = &mut editor.macro_man;
-            // A macro command can discard its invoking key and any prompt input.
-            macros.event_start = Some(macros.sequence.len());
-            macros.register(event.clone());
-        }
-        handle_event(&editor, &event, &lua)?;
-
-        // Handle multi cursors
-        if let CEvent::Key(_) = event {
-            let has_multicursors = !ged!(&editor)
-                .try_doc()
-                .map_or(true, |doc| doc.secondary_cursors.is_empty());
-            if ged!(&editor).active && allowed_by_multi_cursor(&event) && has_multicursors {
-                handle_multiple_cursors(&editor, &event, &lua)?;
-            }
-        }
-
-        ged!(mut &editor).update_highlighter();
-
-        // Check for any commands to run
-        let command = ged!(&editor).command.clone();
-        if let Some(command) = command {
-            run_editor_command(&editor, &command, &lua);
-        }
-        ged!(mut &editor).command = None;
-        ged!(mut &editor).macro_man.event_start = None;
+        process_input(&editor, &lua)?;
     }
 
     // Run any plugin cleanup operations

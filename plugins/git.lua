@@ -29,9 +29,10 @@ function git:repo_path()
 end
 
 function git:refresh_status()
+    local cwd = get_cwd()
     local duration_since_update = self.last_update and os.difftime(os.time(), self.last_update)
-    -- Only do a refresh every 10 seconds maximum
-    if not duration_since_update or duration_since_update > 10 then
+    if self.cwd ~= cwd or not duration_since_update or duration_since_update > 10 then
+        self.cwd = cwd
         self.last_update = os.time()
         local repo_path = self:repo_path()
         if not repo_path then
@@ -117,6 +118,7 @@ function git_branch()
 end
 
 function git_status(tab)
+    git:refresh_status()
     if tab and shell.is_windows then tab = tab:gsub("\\", "/") end
     for file, state in pairs(git.status) do
         if file == tab then

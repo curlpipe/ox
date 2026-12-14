@@ -48,29 +48,42 @@ impl Editor {
     /// Insert a character into the document, creating a new row if editing
     /// on the last line of the document
     pub fn character(&mut self, ch: char) -> Result<()> {
-        if self.try_doc().is_some() {
-            let doc = self.try_doc().unwrap();
-            let selection_overwrite = !doc.is_selection_empty() && !doc.info.read_only;
-            if selection_overwrite {
-                self.try_doc_mut().unwrap().commit();
-                self.try_doc_mut().unwrap().remove_selection();
-            }
+        let Some(doc) = self.try_doc() else {
+            return Ok(());
+        };
+
+        // Work out if selection replacement is needed and handle new row creation in an empty document
+        let replace_selection = !doc.is_selection_empty() && !doc.info.read_only;
+        if !replace_selection {
             self.new_row()?;
-            // Handle the character insertion
-            if ch == '\n' {
-                self.enter()?;
-            } else {
-                let doc = self.try_doc().unwrap();
-                let loc = doc.char_loc();
-                self.exe(Event::Insert(loc, ch.to_string()))?;
-                if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                    if !file.doc.info.read_only {
-                        file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
-                    }
-                }
+        }
+
+        // Redirect any newlines to the enter function
+        if ch == '\n' {
+            return self.enter();
+        }
+
+        // Replace the text that was selected
+        let text = ch.to_string();
+        if replace_selection {
+            let playing = self.macro_man.playing;
+            let doc = self.try_doc_mut().unwrap();
+            if !playing {
+                doc.commit();
             }
-            if selection_overwrite {
-                self.reload_highlight();
+            let loc = doc.selection_loc_bound().0;
+            doc.replace(loc, &doc.selection_text(), &text)?;
+            doc.event_mgmt.last_event = Some(Event::Insert(loc, text));
+            self.reload_highlight();
+            return Ok(());
+        }
+
+        // Perform the insertion event
+        let loc = self.try_doc().unwrap().char_loc();
+        self.exe(Event::Insert(loc, text))?;
+        if let Some(file) = self.files.get_mut(self.ptr.clone()) {
+            if !file.doc.info.read_only {
+                file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
             }
         }
         Ok(())
@@ -78,17 +91,21 @@ impl Editor {
 
     /// Handle the return key
     pub fn enter(&mut self) -> Result<()> {
+        let playing = self.macro_man.playing;
         if let Some(doc) = self.try_doc_mut() {
+            // Handle the case where some text is selected
             if !doc.is_selection_empty() && !doc.info.read_only {
-                let y = doc.selection_loc_bound_disp().0.y;
-                let ending = doc.line_ending(y)
-                    .or_else(|| y.checked_sub(1).and_then(|previous| doc.line_ending(previous)))
+                if !playing {
+                    doc.commit();
+                }
+                let loc = doc.selection_loc_bound().0;
+                let ending = doc.line_ending(loc.y)
+                    .or_else(|| loc.y.checked_sub(1).and_then(|y| doc.line_ending(y)))
                     .unwrap_or("\n");
-                let range = doc.selection_range();
-                let cursor = range.start + ending.chars().count();
-                doc.commit();
-                doc.edit_text(range, ending, cursor);
-                doc.commit();
+                doc.replace(loc, &doc.selection_text(), ending)?;
+                if !playing {
+                    doc.commit();
+                }
                 self.reload_highlight();
                 return Ok(());
             }
@@ -115,12 +132,15 @@ impl Editor {
 
     /// Handle the backspace key
     pub fn backspace(&mut self) -> Result<()> {
+        let playing = self.macro_man.playing;
         if self.try_doc().is_some() {
             let doc = self.try_doc().unwrap();
             if !doc.is_selection_empty() && !doc.info.read_only {
                 // Removing a selection is significant and worth an undo commit
                 let doc = self.try_doc_mut().unwrap();
-                doc.commit();
+                if !playing {
+                    doc.commit();
+                }
                 doc.remove_selection();
                 self.reload_highlight();
                 return Ok(());
@@ -251,28 +271,35 @@ impl Editor {
     }
 
     /// Copy the selected text
-    pub fn copy(&mut self) -> Result<()> {
-        if let Some(doc) = self.try_doc() {
+    pub fn copy(&mut self) -> Result<bool> {
+        if let Some(doc) = self.try_doc().filter(|doc| !doc.is_selection_empty()) {
             let selected_text = doc.selection_text();
-            self.terminal.copy(&selected_text)
+            self.terminal.copy(&selected_text)?;
+            Ok(true)
         } else {
-            Ok(())
+            Ok(false)
         }
     }
 
     /// Cut the selected text
-    pub fn cut(&mut self) -> Result<()> {
-        if self.try_doc().is_some() {
-            self.copy()?;
+    pub fn cut(&mut self) -> Result<bool> {
+        if let Some(doc) = self.try_doc() {
+            doc.ensure_writable()?;
+        }
+        if self.copy()? {
+            let playing = self.macro_man.playing;
             let doc = self.try_doc_mut().unwrap();
-            if !doc.is_selection_empty() && !doc.info.read_only {
+            if !playing {
                 doc.commit();
-                doc.remove_selection();
+            }
+            doc.remove_selection();
+            if !playing {
                 doc.commit();
             }
             self.reload_highlight();
+            return Ok(true);
         }
-        Ok(())
+        Ok(false)
     }
 
     /// Shortcut to help rehighlight a line

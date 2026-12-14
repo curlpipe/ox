@@ -86,7 +86,9 @@ error_set! {
         Rope(ropey::Error),
         NoFileName,
         OutOfRange,
-        ReadOnlyFile
+        ReadOnlyFile,
+        #[display("File changed on disk. Use Save As to preserve your edits.")]
+        ChangedOnDisk
     };
 }
 

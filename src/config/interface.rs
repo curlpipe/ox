@@ -31,11 +31,14 @@ fn expand_callbacks<A: IntoLuaMulti>(
     lua: &Lua,
     args: impl Fn() -> A,
 ) -> LuaRes<()> {
-    while let Some(marker) = PLACEHOLDER.find(template).map(|m| m.as_str()) {
-        let name = &marker[1..marker.len() - 1];
-        let Ok(callback) = lua.globals().get::<LuaFunction>(name) else {
-            break;
-        };
+    let mut visited = std::collections::HashSet::new();
+    while visited.len() < 64 {
+        let Some((marker, callback)) = PLACEHOLDER.find_iter(template).find_map(|matched| {
+            let marker = matched.as_str();
+            if !visited.insert(marker.to_owned()) { return None; }
+            let name = &marker[1..marker.len() - 1];
+            lua.globals().get::<LuaFunction>(name).ok().map(|callback| (marker, callback))
+        }) else { break };
         let value = callback.call::<LuaString>(args())?;
         *template = template.replace(marker, value.to_string_lossy().as_str());
     }
@@ -357,7 +360,11 @@ impl StatusLine {
 
         for part in &self.parts {
             let mut part = part.clone();
-            replace_placeholder(&mut part, "{file_name}", file_name);
+            if doc.info.read_only {
+                replace_placeholder(&mut part, "{file_name}", &format!("󰌾 {file_name}"));
+            } else {
+                replace_placeholder(&mut part, "{file_name}", file_name);
+            }
             replace_placeholder(&mut part, "{file_extension}", file_extension);
             replace_placeholder(&mut part, "{icon}", icon);
             replace_placeholder(&mut part, "{path}", path);

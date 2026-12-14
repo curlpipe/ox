@@ -74,6 +74,15 @@ impl FileTypes {
                     return Some(file_type.clone());
                 }
             }
+            if cfg!(windows) {
+                for file_type in &self.types {
+                    for name in &file_type.files {
+                        if name.eq_ignore_ascii_case(&file_name) {
+                            return Some(file_type.clone());
+                        }
+                    }
+                }
+            }
         }
 
         let extension = Path::new(path).extension()?.to_str()?;
@@ -81,6 +90,16 @@ impl FileTypes {
             for known_extension in &file_type.extensions {
                 if known_extension == extension {
                     return Some(file_type.clone());
+                }
+            }
+        }
+        // Try this after exact matches, since .c and .C can differ.
+        if cfg!(windows) {
+            for file_type in &self.types {
+                for known_extension in &file_type.extensions {
+                    if known_extension.eq_ignore_ascii_case(extension) {
+                        return Some(file_type.clone());
+                    }
                 }
             }
         }

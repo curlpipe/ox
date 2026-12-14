@@ -30,6 +30,7 @@ pub struct RenderCache {
     pub help_message_span: Range<usize>,
     pub file_tree: FTParts,
     pub file_tree_selection: Option<usize>,
+    pub file_tree_offset: usize,
     pub term_cursor: Option<Loc>,
     syntax_colors: HashMap<String, Fg>,
     #[cfg(not(target_os = "windows"))]
@@ -81,6 +82,14 @@ impl Editor {
             );
             self.render_cache.file_tree = files;
             self.render_cache.file_tree_selection = sel;
+            if let Some(selected) = sel {
+                let offset = &mut self.render_cache.file_tree_offset;
+                *offset = (*offset).min(selected);
+                let height = self.render_cache.span.iter()
+                    .find(|(ptr, _, _)| matches!(self.files.get_raw(ptr.clone()), Some(FileLayout::FileTree)))
+                    .map_or(size.h, |(_, rows, _)| rows.len());
+                *offset = (*offset).max(selected.saturating_add(1).saturating_sub(height.max(1)));
+            }
         }
         // Clear the terminal cursor position
         self.render_cache.term_cursor = None;
@@ -630,6 +639,7 @@ impl Editor {
     /// Render a line in the file tree
     #[allow(clippy::similar_names)]
     fn render_file_tree(&mut self, y: usize, length: usize) -> Result<String> {
+        let y = y + self.render_cache.file_tree_offset;
         let selected = self.render_cache.file_tree_selection == Some(y);
         let ft_bg = Bg(config!(self.config, colors).file_tree_bg.to_color()?);
         let ft_fg = Fg(config!(self.config, colors).file_tree_fg.to_color()?);

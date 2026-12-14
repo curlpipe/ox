@@ -1,10 +1,42 @@
 /// Tools for recording and playing back macros for bulk editing
+use crate::events::EditorInput;
 use crossterm::event::Event as CEvent;
+use kaolinite::{Document, Loc};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentMouse {
+    caret: Loc,
+    anchor: Loc,
+    secondary_cursors: Vec<Loc>,
+}
+
+impl DocumentMouse {
+    pub fn capture(doc: &Document) -> Self {
+        let anchor = doc.cursor.selection_end;
+        Self {
+            caret: doc.char_loc(),
+            anchor: Loc::at(doc.character_idx(&anchor), anchor.y),
+            secondary_cursors: doc.secondary_cursors.clone(),
+        }
+    }
+
+    pub fn apply(self, doc: &mut Document) {
+        // Save the direction of the selection as well as its extent.
+        doc.move_to(&self.anchor);
+        doc.select_to(&self.caret);
+        doc.old_cursor = doc.loc().x;
+        doc.secondary_cursors = self
+            .secondary_cursors
+            .into_iter()
+            .filter(|loc| loc != &doc.char_loc() && doc.out_of_range(loc.x, loc.y).is_ok())
+            .collect();
+    }
+}
 
 /// Macro manager struct
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MacroMan {
-    pub sequence: Vec<CEvent>,
+    pub sequence: Vec<EditorInput>,
     pub recording: bool,
     pub playing: bool,
     pub ptr: usize,
@@ -16,9 +48,8 @@ pub struct MacroMan {
 impl MacroMan {
     /// Register an event
     pub fn register(&mut self, ev: CEvent) {
-        let valid_event = matches!(ev, CEvent::Key(_) | CEvent::Mouse(_) | CEvent::Paste(_));
-        if self.recording && valid_event {
-            self.sequence.push(ev);
+        if self.recording && matches!(ev, CEvent::Key(_) | CEvent::Paste(_)) {
+            self.sequence.push(EditorInput::Terminal(ev));
         }
     }
 
@@ -62,7 +93,7 @@ impl MacroMan {
     }
 
     /// Get next event from macro man
-    pub fn next(&mut self) -> Option<CEvent> {
+    pub fn next(&mut self) -> Option<EditorInput> {
         self.just_completed = false;
         if self.reps == 0 {
             self.playing = false;

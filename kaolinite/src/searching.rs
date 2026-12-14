@@ -13,13 +13,24 @@ pub struct Match {
 /// Struct to abstract searching
 pub struct Searcher {
     pub re: Regex,
+    capture_fallback: bool,
 }
 
 impl Searcher {
     /// Create a new searcher
     #[must_use]
     pub fn new(re: &str) -> Self {
-        Self { re: regex!(re) }
+        Self {
+            re: regex!(re),
+            capture_fallback: false,
+        }
+    }
+
+    /// Keep the full match when an optional final group did not participate.
+    #[must_use]
+    pub fn with_capture_fallback(mut self) -> Self {
+        self.capture_fallback = true;
+        self
     }
 
     /// Find the next match, starting from the left hand side of the string
@@ -63,11 +74,19 @@ impl Searcher {
         matches
     }
 
-    /// Yield each match's final capture group, or the full match for a regex without groups.
+    /// Yield the final capture, with an optional fallback to the full match.
     fn captures<'a>(&self, st: &'a str) -> impl Iterator<Item = regex::Match<'a>> + use<'a, '_> {
         self.re
             .captures_iter(st)
-            .filter_map(|capture| capture.get(capture.len().saturating_sub(1)))
+            .filter_map(|capture| {
+                capture.get(capture.len().saturating_sub(1)).or_else(|| {
+                    if self.capture_fallback {
+                        capture.get(0)
+                    } else {
+                        None
+                    }
+                })
+            })
     }
 
     /// Convert the capture's byte offset into a document character offset.

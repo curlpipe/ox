@@ -2,6 +2,10 @@
 
 plugin_manager = {}
 
+local function config_path()
+    return editor and editor.config_path or home .. "/.oxrc"
+end
+
 -- Recognise both quoting styles for load_plugin calls, including indented calls.
 local function loads_plugin(line, plugin)
     local _, filename = line:match("^%s*load_plugin%(%s*(['\"])(.-)%1%s*%)")
@@ -187,7 +191,7 @@ end
 -- Verify whether the plug-in is being imported in the configuration file
 function plugin_manager:plugin_in_config(plugin)
     -- Find the configuration file path
-    local path = home .. "/.oxrc"
+    local path = config_path()
     -- Open the document
     local file = io.open(path, "r")
     if not file then return false end
@@ -204,7 +208,7 @@ end
 
 -- Append the plug-in import code to the configuration file so it is loaded
 function plugin_manager:append_to_config(plugin)
-    local path = home .. "/.oxrc"
+    local path = config_path()
     local file = io.open(path, "a")
     if not file then
         return "Failed to open configuration file"
@@ -220,7 +224,7 @@ end
 -- Remove plug-in import code from the configuration file
 function plugin_manager:remove_from_config(plugin)
     -- Find the configuration file path
-    local path = home .. "/.oxrc"
+    local path = config_path()
     -- Open the configuration file
     local file = io.open(path, "r")
     if not file then

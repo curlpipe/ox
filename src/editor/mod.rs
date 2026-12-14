@@ -31,7 +31,7 @@ pub use documents::{FileContainer, FileLayout};
 pub use filetree::{FTParts, FileTree};
 pub use filetypes::{FileType, FileTypes};
 pub use interface::RenderCache;
-pub use macros::MacroMan;
+pub use macros::{DocumentMouse, MacroMan};
 
 /// For managing all editing and rendering of cactus
 #[allow(clippy::struct_excessive_bools)]
@@ -322,8 +322,7 @@ impl Editor {
                     file.highlighter = highlighter;
                     file.highlighter.run(&file.doc.lines);
                     // Set up to date with disk
-                    file.doc.event_mgmt.force_not_with_disk = false;
-                    file.doc.event_mgmt.disk_write(&file.doc.take_snapshot());
+                    file.doc.mark_saved();
                 }
                 self.update_cwd();
             }
@@ -465,7 +464,9 @@ impl Editor {
         source: Option<&str>,
         lua: &Lua,
     ) -> Option<LuaError> {
-        self.config_path = path.to_string();
+        self.config_path = shellexpand::full(path).ok()
+            .and_then(|path| std::path::absolute(path.as_ref()).ok())
+            .map_or_else(|| path.to_string(), |path| path.to_string_lossy().into_owned());
         let result = Config::read(source, lua);
         // Display any warnings if the user configuration couldn't be found
         match result {
@@ -566,6 +567,7 @@ impl Editor {
 
     /// Handle paste
     pub fn handle_paste(&mut self, text: &str) -> Result<()> {
+        let playing = self.macro_man.playing;
         // If we're playing back a macro, use the last text the user copied
         // (to prevent hard-coded pasting).
         let text = if self.macro_man.playing {
@@ -578,10 +580,14 @@ impl Editor {
                 return Ok(());
             }
             // Group selection removal and pasted text into a single undo step.
-            doc.commit();
+            if !playing {
+                doc.commit();
+            }
             doc.remove_selection();
             doc.exe(Event::Insert(doc.char_loc(), text))?;
-            doc.commit();
+            if !playing {
+                doc.commit();
+            }
             self.reload_highlight();
         }
         Ok(())

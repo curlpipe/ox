@@ -122,6 +122,25 @@ impl Editor {
 
 /// Handle multiple cursors (replay a key event for each of them)
 pub fn handle_multiple_cursors(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
+    if matches!(
+        event,
+        CEvent::Key(KeyEvent {
+            code: KeyCode::Home,
+            modifiers: KeyModifiers::NONE,
+            ..
+        })
+    ) {
+        if let Some(doc) = ged!(mut &editor).try_doc_mut() {
+            let primary_row = doc.char_loc().y;
+            let mut rows = std::collections::HashSet::new();
+            rows.insert(primary_row);
+            doc.secondary_cursors.retain(|cursor| rows.insert(cursor.y));
+            for cursor in &mut doc.secondary_cursors {
+                cursor.x = 0;
+            }
+        }
+        return Ok(());
+    }
     let count = ged!(&editor)
         .try_doc()
         .map_or(0, |doc| doc.secondary_cursors.len());
@@ -169,6 +188,7 @@ pub fn allowed_by_multi_cursor(event: &CEvent) -> bool {
                     | KeyCode::Backspace
                     | KeyCode::Delete
                     | KeyCode::Enter
+                    | KeyCode::Home
                     | KeyCode::Up
                     | KeyCode::Down
                     | KeyCode::Left
@@ -180,7 +200,11 @@ pub fn allowed_by_multi_cursor(event: &CEvent) -> bool {
                 modifiers: KeyModifiers::NONE | KeyModifiers::SHIFT,
                 ..
             } | KeyEvent {
-                code: KeyCode::Up | KeyCode::Down | KeyCode::Left | KeyCode::Right,
+                code: KeyCode::Up
+                    | KeyCode::Down
+                    | KeyCode::Left
+                    | KeyCode::Right
+                    | KeyCode::Char('w' | '\u{17}'),
                 modifiers: KeyModifiers::CONTROL,
                 ..
             }

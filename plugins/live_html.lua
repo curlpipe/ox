@@ -50,11 +50,16 @@ function live_html:stop()
     self.pid = nil
 end
 
+local function normalise_path(path)
+    if not path then return nil end
+    return shell.is_windows and path:gsub("\\", "/"):lower() or path
+end
+
 function live_html_refresh()
     if not live_html.pid or not live_html.entry_point then return end
     local tracked_file_changed = false
     for _, v in ipairs(live_html.tracking) do
-        if v == editor.file_name then
+        if v == normalise_path(editor.file_path) then
             tracked_file_changed = true
             break
         end
@@ -81,7 +86,11 @@ commands["html"] = function(args)
         if not file or file == "" then
             return editor:display_error("Usage: html track <file>")
         end
-        table.insert(live_html.tracking, file)
+        local path = editor:absolute_path(file)
+        if not path then
+            return editor:display_error("Live HTML: invalid path to track")
+        end
+        table.insert(live_html.tracking, normalise_path(path))
         editor:display_info("Now tracking file " .. file)
     elseif args[1] == "stop" then
         live_html:stop()

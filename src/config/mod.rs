@@ -145,6 +145,10 @@ impl Config {
         globals.set("terminal", terminal.clone())?;
         globals.set("document", document.clone())?;
         globals.set(
+            "get_cwd",
+            lua.create_function(|_, ()| Ok(kaolinite::utils::get_cwd()))?,
+        )?;
+        globals.set(
             "process_output",
             lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
                 let mut command = std::process::Command::new(&program);
@@ -343,7 +347,12 @@ impl LuaUserData for Document {
     fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
         fields.add_field_method_get("tab_width", |_, document| Ok(document.tab_width));
         fields.add_field_method_set("tab_width", |_, this, value| {
-            this.tab_width = value;
+            this.tab_width = if value == 0 {
+                issue_warning("Tab width must be positive. Using the default of 4.");
+                Self::default().tab_width
+            } else {
+                value
+            };
             Ok(())
         });
         fields.add_field_method_get("indentation", |_, document| {
