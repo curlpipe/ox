@@ -97,7 +97,10 @@ Ready? Press the enter key to start Ox
 const PLUGIN_INSTALL: &str = r#"
 if not plugin_manager:plugin_downloaded('{name}') then
     print("Installing " .. '{name}')
-    plugin_manager:download_plugin('{name}')
+    local err = plugin_manager:download_plugin('{name}')
+    if err then
+        print("[WARNING] " .. err)
+    end
 end
 "#;
 
@@ -318,6 +321,7 @@ impl Assistant {
         file.write_all(result.as_bytes())?;
         // Install plug-ins
         let lua = Lua::new();
+        super::register_process_output(&lua)?;
         lua.load("commands = {}").exec()?;
         lua.load(PLUGIN_BOOTSTRAP).exec()?;
         lua.load(PLUGIN_NETWORKING).exec()?;

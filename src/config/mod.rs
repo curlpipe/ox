@@ -109,6 +109,37 @@ pub struct Config {
     pub task_manager: Arc<Mutex<TaskManager>>,
 }
 
+/// Install the process bridge used by the Lua shell
+fn register_process_output(lua: &Lua) -> LuaResult<()> {
+    lua.globals().set(
+        "process_output",
+        lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
+            let mut command = std::process::Command::new(&program);
+            if let Some(args) = &args {
+                command.args(args);
+            }
+            #[cfg(windows)]
+            {
+                use std::os::windows::process::CommandExt as _;
+                if args.is_none() {
+                    command = std::process::Command::new("cmd.exe");
+                    command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{program}\""));
+                }
+                // A child attached to the console can reset its shared input mode.
+                command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+            }
+            Ok(match command.output() {
+                Ok(output) => (
+                    String::from_utf8_lossy(&output.stdout).into_owned(),
+                    output.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                ),
+                Err(error) => (String::new(), -1, error.to_string()),
+            })
+        })?,
+    )
+}
+
 impl Config {
     /// Take a lua instance, inject all the configuration tables and return a default config struct
     pub fn new(lua: &Lua) -> Result<Self> {
@@ -148,33 +179,7 @@ impl Config {
             "get_cwd",
             lua.create_function(|_, ()| Ok(kaolinite::utils::get_cwd()))?,
         )?;
-        globals.set(
-            "process_output",
-            lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
-                let mut command = std::process::Command::new(&program);
-                if let Some(args) = &args {
-                    command.args(args);
-                }
-                #[cfg(windows)]
-                {
-                    use std::os::windows::process::CommandExt as _;
-                    if args.is_none() {
-                        command = std::process::Command::new("cmd.exe");
-                        command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{program}\""));
-                    }
-                    // A child attached to the console can reset its shared input mode.
-                    command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
-                }
-                Ok(match command.output() {
-                    Ok(output) => (
-                        String::from_utf8_lossy(&output.stdout).into_owned(),
-                        output.status.code().unwrap_or(-1),
-                        String::from_utf8_lossy(&output.stderr).into_owned(),
-                    ),
-                    Err(error) => (String::new(), -1, error.to_string()),
-                })
-            })?,
-        )?;
+        register_process_output(lua)?;
 
         // Define task list
         let task_manager_clone = Arc::clone(&task_manager);
