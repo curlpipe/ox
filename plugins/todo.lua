@@ -1,5 +1,5 @@
 --[[
-Todo Lists v0.5
+Todo Lists v0.4
 
 This plug-in will provide todo list functionality on files with the extension .todo
 You can mark todos as done / not done by using the Ctrl + Enter key combination

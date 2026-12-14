@@ -1,5 +1,5 @@
 --[[
-Bracket Pairs v0.9
+Bracket Pairs v0.8
 
 Automatically insert and delete brackets and quotes where appropriate
 Also helps when you want to pad out brackets and quotes with whitespace
