@@ -318,18 +318,20 @@ commands["plugin"] = function(arguments)
     elseif arguments[1] == "status" then
         plugin_manager:status()
     elseif arguments[1] == "update" then
-        -- editor:display_info(tostring(local_copy) .. " locally vs " .. tostring(latest_copy) .. " latest")
+        if #plugins == 0 then
+            return editor:display_info("0 plug-ins updated. No downloaded plug-ins are enabled.")
+        end
         editor:display_info("Please wait whilst versions are checked...")
         editor:rerender_feedback_line()
         local outdated = {}
-        local unavailable = false
+        local updated, unavailable = 0, 0
         for _, plugin in ipairs(plugins) do
             local name = plugin:match("([^/\\]+)%.lua$")
             if name then
                 local local_copy = plugin_manager:local_version(name)
                 local latest_copy = plugin_manager:latest_version(name)
                 if not latest_copy then
-                    unavailable = true
+                    unavailable = unavailable + 1
                 elseif local_copy ~= latest_copy then
                     table.insert(outdated, {name, local_copy or "unknown", latest_copy})
                 end
@@ -352,15 +354,19 @@ commands["plugin"] = function(arguments)
                 editor:rerender_feedback_line()
                 local result = plugin_manager:download_plugin(name)
                 if result ~= nil then
-                    editor:display_error("Failed to download plug-in: " .. result)
+                    editor:display_error(updated .. " updated. Failed to update " .. name .. ": " .. result)
                     return
                 end
+                updated = updated + 1
             end
         end
-        if unavailable then
-            editor:display_warning("Could not check the latest version of some plug-ins")
+        local summary = string.format("Plug-ins: %d updated, %d skipped", updated, #outdated - updated)
+        if unavailable > 0 then
+            editor:display_warning(summary .. ", " .. unavailable .. " unavailable")
+        elseif #outdated == 0 then
+            editor:display_info("0 plug-ins updated. All enabled plug-ins are up to date.")
         else
-            editor:display_info("Update check-up completed, you're all set")
+            editor:display_info(summary)
         end
     else
         editor:display_error("Usage: plugin install | uninstall | status | update")

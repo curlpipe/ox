@@ -485,9 +485,9 @@ fn plugins(
                     "Restore {label} or remove its load_plugin call from your config."
                 ));
             }
-        } else if matches!(version, Tone::Bad | Tone::Warn) {
+        } else if enabled && matches!(version, Tone::Bad | Tone::Warn) {
             outdated = true;
-            outside_manager |= !enabled || location != Location::Managed || file.contains('/');
+            outside_manager |= location != Location::Managed || file.contains('/');
         } else if enabled
             && location == Location::Managed
             && !file.contains('/')
@@ -506,6 +506,17 @@ fn plugins(
     println!("{}", display::layout(&rows, columns, palette));
     if !disk.is_empty() {
         println!("\nOn disk only: {}", disk.join(", "));
+        let commands: Vec<_> = disk
+            .iter()
+            .filter_map(|file| repository_name(file))
+            .map(|name| format!("'plugin install {name}'"))
+            .collect();
+        if !commands.is_empty() {
+            tips.push(format!(
+                "To re-enable a downloaded plugin in Ox, run its command: {}.",
+                commands.join(", ")
+            ));
+        }
     }
     if outdated {
         let mut tip = String::from("Update plugins with 'plugin update' in Ox.");
