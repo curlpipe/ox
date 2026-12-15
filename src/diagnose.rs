@@ -11,6 +11,7 @@ use std::{
 
 mod display;
 mod external;
+mod fonts;
 mod versions;
 use display::{Palette, Row, Tone, absolute, clean};
 
@@ -36,10 +37,9 @@ pub fn run(config_path: &str) {
     palette.heading("Running binary and PATH");
     binary(&mut tips);
     palette.heading("Terminal");
-    terminal();
-    if io::stdout().is_terminal() && env::var("TERM").as_deref() == Ok("dumb") {
-        tips.push("Use a terminal with cursor and colour support.".into());
-    }
+    terminal(&mut tips);
+    let fonts = fonts::detect();
+    fonts.report();
     palette.heading("Configuration");
     let source = match shellexpand::full(config_path) {
         Ok(path) => {
@@ -73,6 +73,7 @@ pub fn run(config_path: &str) {
         println!("Inspecting bundled defaults");
         config::DEFAULT_CONFIG
     });
+    fonts.recommend(source, &mut tips);
     match syntax(&lua, source) {
         Ok(()) => println!("Lua syntax: {}", palette.paint("OK", Tone::Good)),
         Err(e) => {
@@ -213,11 +214,14 @@ fn binary(tips: &mut Vec<String>) {
         None => tips.push(format!(
             "Add the folder containing an executable {name} to PATH."
         )),
-        Some(p) if !same(p) => tips.push("Check which Ox installation comes first on PATH.".into()),
+        Some(p) if !same(p) => tips.push(format!(
+            "Running 'ox' selects {}. Put the intended installation first on PATH.",
+            absolute(p)
+        )),
         _ => (),
     }
 }
-fn terminal() {
+fn terminal(tips: &mut Vec<String>) {
     println!(
         "TTY: stdin={} stdout={} stderr={}",
         io::stdin().is_terminal(),
@@ -226,7 +230,14 @@ fn terminal() {
     );
     match crossterm::terminal::size() {
         Ok((w, h)) if w > 0 && h > 0 => println!("Size: {w} columns x {h} rows"),
-        _ => println!("Size: unavailable"),
+        _ => {
+            println!("Size: unavailable");
+            if io::stdout().is_terminal() {
+                tips.push(
+                    "Resize the terminal and rerun 'ox --diagnose' to check its dimensions.".into(),
+                );
+            }
+        }
     }
     let colours = match crossterm::style::available_color_count() {
         u16::MAX => "24-bit true colour".to_owned(),
@@ -237,7 +248,6 @@ fn terminal() {
         ui::supports_true_color()
     );
     for key in [
-        "TERM",
         "COLORTERM",
         "TERM_PROGRAM",
         "TERM_PROGRAM_VERSION",
@@ -247,8 +257,6 @@ fn terminal() {
     ] {
         if let Ok(value) = env::var(key) {
             println!("{key}={value:?}");
-        } else if key == "TERM" {
-            println!("TERM unset");
         }
     }
     for (key, label) in [
@@ -324,6 +332,99 @@ fn inventory(
     Ok((files, configured, dirs))
 }
 
+#[derive(PartialEq, Eq)]
+enum Location {
+    Managed,
+    Local,
+    Builtin,
+    Missing,
+}
+
+fn plugin_source(
+    file: &str,
+    enabled: bool,
+    dirs: &[PathBuf],
+    plugin_dir: Option<&Path>,
+    tips: &mut Vec<String>,
+) -> (String, Option<String>, Location) {
+    let mut copies = std::iter::once(PathBuf::from(file))
+        .chain(dirs.iter().map(|d| d.join(file)))
+        .filter(|p| p.is_file());
+    let path = copies.next();
+    if let Some(first) = &path
+        && enabled
+        && let Some(other) = copies.find(|p| p.canonicalize().ok() != first.canonicalize().ok())
+    {
+        tips.push(format!(
+            "Ox loads {} before {}. Keep the intended copy of {} first.",
+            absolute(first),
+            absolute(&other),
+            clean(file)
+        ));
+    }
+
+    if let Some(path) = path {
+        let location = if plugin_dir.is_some_and(|d| {
+            path.canonicalize()
+                .is_ok_and(|actual| Some(actual) == d.join(file).canonicalize().ok())
+        }) {
+            Location::Managed
+        } else {
+            Location::Local
+        };
+        let code = fs::read_to_string(&path)
+            .map_err(|e| {
+                tips.push(format!(
+                    "Check read access and UTF-8 encoding for {}: {e}",
+                    absolute(&path)
+                ));
+            })
+            .ok();
+        (absolute(&path), code, location)
+    } else if let Some((_, code)) = config::BUILTINS.iter().find(|(name, _)| *name == file) {
+        (
+            "built in".into(),
+            Some((*code).to_owned()),
+            Location::Builtin,
+        )
+    } else {
+        ("missing or inaccessible".into(), None, Location::Missing)
+    }
+}
+
+fn inspect_plugin(
+    lua: &Lua,
+    manager: &Table,
+    code: Option<String>,
+    label: &str,
+    enabled: bool,
+    tips: &mut Vec<String>,
+) -> mlua::Result<(String, &'static str, Tone)> {
+    let mut local = None;
+    let (valid, syntax_tone) = if let Some(code) = code {
+        for line in code.lines().take(10) {
+            local = manager.call_method::<Option<String>>("version_marker", line)?;
+            if local.is_some() {
+                break;
+            }
+        }
+        match syntax(lua, &code) {
+            Ok(()) => ("Yes", Tone::Good),
+            Err(e) => {
+                if enabled {
+                    tips.push(format!("Fix {label}: {e}"));
+                }
+                ("No", Tone::Bad)
+            }
+        }
+    } else {
+        ("Unchecked", Tone::Plain)
+    };
+    let local = local.unwrap_or_else(|| "Unknown".into());
+
+    Ok((local, valid, syntax_tone))
+}
+
 fn plugins(
     lua: &Lua,
     source: &str,
@@ -343,53 +444,24 @@ fn plugins(
     let start = Instant::now();
     let mut rows = Vec::new();
     let mut disk = Vec::new();
+    let mut outdated = false;
+    let mut unchecked = false;
+    let mut outside_manager = false;
+    let plugin_dir = lua
+        .globals()
+        .get::<String>("plugin_path")
+        .ok()
+        .map(PathBuf::from);
     for file in files {
+        let enabled = configured.contains(&file);
         let label = clean(&file);
-        if !configured.contains(&file) {
+        if !enabled {
             disk.push(label.clone());
         }
-        let path = std::iter::once(PathBuf::from(&file))
-            .chain(dirs.iter().map(|d| d.join(&file)))
-            .find(|p| p.is_file());
-        let (origin, code) = if let Some(path) = path {
-            let code = fs::read_to_string(&path)
-                .map_err(|e| {
-                    tips.push(format!(
-                        "Check read access and UTF-8 encoding for {}: {e}",
-                        absolute(&path)
-                    ));
-                })
-                .ok();
-            (absolute(&path), code)
-        } else if let Some((_, code)) = config::BUILTINS.iter().find(|(name, _)| *name == file) {
-            ("built in".into(), Some((*code).to_owned()))
-        } else {
-            tips.push(format!(
-                "Restore {label} or remove its load_plugin call from your config."
-            ));
-            ("missing or inaccessible".into(), None)
-        };
-        let mut local = None;
-        let (valid, syntax_tone) = if let Some(code) = code {
-            for line in code.lines().take(10) {
-                local = manager.call_method::<Option<String>>("version_marker", line)?;
-                if local.is_some() {
-                    break;
-                }
-            }
-            match syntax(lua, &code) {
-                Ok(()) => ("Yes", Tone::Good),
-                Err(e) => {
-                    if configured.contains(&file) {
-                        tips.push(format!("Fix {label}: {e}"));
-                    }
-                    ("No", Tone::Bad)
-                }
-            }
-        } else {
-            ("Unchecked", Tone::Plain)
-        };
-        let local = local.unwrap_or_else(|| "Unknown".into());
+        let (origin, code, location) =
+            plugin_source(&file, enabled, &dirs, plugin_dir.as_deref(), tips);
+        let (local, valid, syntax_tone) =
+            inspect_plugin(lua, &manager, code, &label, enabled, tips)?;
         let mut latest = None;
         if online
             && start.elapsed() < Duration::from_secs(10)
@@ -401,12 +473,28 @@ fn plugins(
         }
         let latest = latest.unwrap_or_else(|| "Unavailable".into());
         let version = versions::plugin(&local, &latest);
-        if configured.contains(&file) && matches!(version, Tone::Bad | Tone::Warn) {
-            if origin == "built in" {
-                tips.push(format!("Install the latest {label} plugin."));
+        if location == Location::Missing {
+            if let Some(name) = repository_name(&file)
+                && latest != "Unavailable"
+            {
+                tips.push(format!(
+                    "Run 'plugin install {name}' in Ox to restore {label}."
+                ));
             } else {
-                tips.push(format!("Update {label} with 'plugin update'."));
+                tips.push(format!(
+                    "Restore {label} or remove its load_plugin call from your config."
+                ));
             }
+        } else if matches!(version, Tone::Bad | Tone::Warn) {
+            outdated = true;
+            outside_manager |= !enabled || location != Location::Managed || file.contains('/');
+        } else if enabled
+            && location == Location::Managed
+            && !file.contains('/')
+            && valid == "Yes"
+            && (local == "Unknown" || latest == "Unavailable")
+        {
+            unchecked = true;
         }
         rows.push(Row {
             cells: [label, origin, local, latest, valid.into()],
@@ -418,6 +506,18 @@ fn plugins(
     println!("{}", display::layout(&rows, columns, palette));
     if !disk.is_empty() {
         println!("\nOn disk only: {}", disk.join(", "));
+    }
+    if outdated {
+        let mut tip = String::from("Update plugins with 'plugin update' in Ox.");
+        if outside_manager {
+            tip.push_str(" This covers enabled plugins in the plugin manager's directory only.");
+        }
+        tips.push(tip);
+    } else if unchecked {
+        let when = if online { "" } else { " when back online" };
+        tips.push(format!(
+            "Run 'plugin update' in Ox{when} to check for updates."
+        ));
     }
     Ok(())
 }
