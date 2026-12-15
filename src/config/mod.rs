@@ -29,12 +29,17 @@ fn issue_warning(msg: &str) {
 }
 
 /// This contains the default configuration lua file
-const DEFAULT_CONFIG: &str = include_str!("../../config/.oxrc");
+pub const DEFAULT_CONFIG: &str = include_str!("../../config/.oxrc");
 
 /// Default plug-in code to use
 const PAIRS: &str = include_str!("../../plugins/pairs.lua");
 const AUTOINDENT: &str = include_str!("../../plugins/autoindent.lua");
 const QUICKCOMMENT: &str = include_str!("../../plugins/quickcomment.lua");
+pub const BUILTINS: [(&str, &str); 3] = [
+    ("autoindent.lua", AUTOINDENT),
+    ("quickcomment.lua", QUICKCOMMENT),
+    ("pairs.lua", PAIRS),
+];
 
 /// This contains the code for setting up plug-in infrastructure
 pub const PLUGIN_BOOTSTRAP: &str = include_str!("../plugin/bootstrap.lua");
@@ -110,7 +115,7 @@ pub struct Config {
 }
 
 /// Install the process bridge used by the Lua shell
-fn register_process_output(lua: &Lua) -> LuaResult<()> {
+pub fn register_process_output(lua: &Lua) -> LuaResult<()> {
     lua.globals().set(
         "process_output",
         lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
@@ -250,14 +255,9 @@ impl Config {
         }
 
         // Use the embedded copy only when the plugin is requested and no local copy was found.
-        let builtins = [
-            ("autoindent.lua", AUTOINDENT),
-            ("quickcomment.lua", QUICKCOMMENT),
-            ("pairs.lua", PAIRS),
-        ];
         globals.set("global_event_mapping", lua.create_table()?)?;
         let run_plugin = globals.get::<LuaFunction>("run_plugin")?;
-        for (name, code) in builtins {
+        for (name, code) in BUILTINS {
             if Self::load_bi(name, user_provided_config, lua) {
                 run_plugin.call::<()>(lua.load(code).into_function()?)?;
             }

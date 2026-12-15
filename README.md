@@ -251,6 +251,16 @@ This provides everything you need to know to do some basic editing, but there is
 
 If you are curious in learning more, click [here](https://github.com/curlpipe/ox/wiki) to access the wiki where you will be introduced to all the wide range of features and really make your experience smooth like butter 🧈.
 
+## Diagnosing problems
+
+Run `ox --diagnose` in the affected terminal.
+
+Ox prints a report and exits without opening the editor.
+
+This will do in-depth checks including checking plugin API connectivity, installation correctness, outdated versions, terminal configuration etc.
+
+If you are having issues, please follow the diagnosis advice provided to help fix the situation.
+
 ## License
 
 Distributed under the GNU GPLv2 License. See `LICENSE` for more information.

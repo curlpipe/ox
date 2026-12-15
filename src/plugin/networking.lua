@@ -6,7 +6,8 @@ http = {
 }
 
 function http.get(url)
-    return shell:output('curl -s -X GET "' .. url .. '"', true)
+    local options = http.bounded and "-q --fail --max-time 3 --max-filesize 1048576 " or ""
+    return shell:output('curl ' .. options .. '-s -X GET "' .. url .. '"', true)
 end
 
 function http.post(url, data)

@@ -1,6 +1,6 @@
 [package]
 name = "kaolinite"
-version = "0.11.0"
+version = "0.11.1"
 authors = ["curlpipe <11898833+curlpipe@users.noreply.github.com>"]
 edition = "2024"
 license = "MIT"
@@ -19,7 +19,7 @@ smallvec = "1"
 unicode-width = "0.2"
 
 [dev-dependencies]
-rand = "0.8.5"
+rand = "0.10.5"
 sugars = "3.0.1"
 
 [lints.rust]

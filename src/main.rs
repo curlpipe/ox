@@ -3,6 +3,7 @@
 mod cli;
 mod config;
 mod console_input;
+mod diagnose;
 mod editor;
 mod error;
 mod events;

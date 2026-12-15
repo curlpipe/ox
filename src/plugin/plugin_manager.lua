@@ -7,9 +7,13 @@ local function config_path()
 end
 
 -- Recognise both quoting styles for load_plugin calls, including indented calls.
-local function loads_plugin(line, plugin)
+function plugin_manager:configured_file(line)
     local _, filename = line:match("^%s*load_plugin%(%s*(['\"])(.-)%1%s*%)")
-    return filename == plugin .. ".lua"
+    return filename
+end
+
+local function loads_plugin(line, plugin)
+    return plugin_manager:configured_file(line) == plugin .. ".lua"
 end
 
 -- Install a plug-in
@@ -252,6 +256,10 @@ function plugin_manager:remove_from_config(plugin)
     return nil
 end
 
+function plugin_manager:version_marker(line)
+    return line:match("(v%d+%.%d+)")
+end
+
 -- Find the local version of a plug-in that is installed
 function plugin_manager:local_version(plugin)
     -- Open the file
@@ -264,7 +272,7 @@ function plugin_manager:local_version(plugin)
         local line = file:read("*line")
         if not line then break end
         -- See if there is a match
-        local match = line:match("(v%d+%.%d+)")
+        local match = self:version_marker(line)
         if match then
             version = match
             break
@@ -284,7 +292,7 @@ function plugin_manager:latest_version(plugin)
     local version = nil
     for line in resp:gmatch("[^\r\n]+") do
         -- See if there is a match
-        local match = line:match("(v%d+%.%d+)")
+        local match = self:version_marker(line)
         if match then
             version = match
             break
