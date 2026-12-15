@@ -12,7 +12,7 @@ keywords = ["unicode", "text-processing"]
 categories = ["text-processing"]
 
 [dependencies]
-error_set = "0.7"
+error_set = "0.9"
 regex = "1"
 ropey = "1.6.1"
 smallvec = "1"

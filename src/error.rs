@@ -3,7 +3,7 @@ use error_set::error_set;
 use kaolinite::event::Error as KError;
 
 error_set! {
-    OxError = {
+    OxError := {
         #[display("Error in I/O: {0}")]
         Render(std::io::Error),
         #[display("{}",
@@ -31,7 +31,7 @@ error_set! {
         },
         InvalidPath,
         // None, <--- Needed???
-    };
+    }
 }
 
 /// Easy syntax sugar to have functions return the custom error type

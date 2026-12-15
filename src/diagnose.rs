@@ -96,7 +96,7 @@ pub fn run(config_path: &str) {
 
 fn syntax(lua: &Lua, source: &str) -> Result<(), String> {
     lua.load(source)
-        .set_mode(mlua::ChunkMode::Text)
+        .set_mode(mlua::chunk::ChunkMode::Text)
         .set_name("script")
         .into_function()
         .map(drop)
