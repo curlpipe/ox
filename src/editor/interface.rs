@@ -23,8 +23,10 @@ use super::Editor;
 /// Render cache to store the results of any calculations during rendering
 #[derive(Default)]
 pub struct RenderCache {
+    pub editor_area: crate::ui::Rect,
+    split_rows: Vec<Vec<(usize, String)>>,
     pub greeting_message: (String, Vec<usize>),
-    pub span: Vec<(Vec<usize>, Range<usize>, Range<usize>)>,
+    pub span: super::documents::Span,
     pub help_message: Vec<(bool, String)>,
     pub help_message_width: usize,
     pub help_message_span: Range<usize>,
@@ -46,16 +48,17 @@ struct TerminalViewport {
 impl Editor {
     /// Update the render cache
     #[allow(clippy::range_plus_one)]
-    pub fn update_render_cache(&mut self, lua: &Lua, size: Size) {
+    pub fn update_render_cache(&mut self, lua: &Lua, size: Size) -> Result<()> {
         self.render_cache.syntax_colors.clear();
         #[cfg(not(target_os = "windows"))]
         self.render_cache.terminal_viewports.clear();
         // Calculate greeting message
-        if config!(self.config, tab_line).enabled && self.greet {
+        if config!(self.config, greeting_message).enabled && self.greet {
             self.render_cache.greeting_message = config!(self.config, greeting_message).render(lua);
         }
         // Calculate span
-        self.render_cache.span = self.files.span(vec![], size, Loc::at(0, 0));
+        self.split_frame(size);
+        self.render_cache.split_rows = self.splits.raster(&config!(self.config, colors), &self.render_cache)?;
         // Calculate help message information
         let tab_width = config!(self.config, document).tab_width;
         self.render_cache.help_message = config!(self.config, help_message).render(lua);
@@ -86,127 +89,63 @@ impl Editor {
                 let offset = &mut self.render_cache.file_tree_offset;
                 *offset = (*offset).min(selected);
                 let height = self.render_cache.span.iter()
-                    .find(|(ptr, _, _)| matches!(self.files.get_raw(ptr.clone()), Some(FileLayout::FileTree)))
-                    .map_or(size.h, |(_, rows, _)| rows.len());
+                    .find(|(ptr, _)| matches!(self.files.get_raw(ptr), Some(FileLayout::FileTree)))
+                    .map_or(size.h, |(_, area)| area.h as usize);
                 *offset = (*offset).max(selected.saturating_add(1).saturating_sub(height.max(1)));
             }
         }
         // Clear the terminal cursor position
         self.render_cache.term_cursor = None;
+        Ok(())
     }
 
-    /// Render a specific line
-    #[allow(clippy::similar_names)]
-    pub fn render_line(&mut self, y: usize, size: Size, lua: &Lua, sh: &SH) -> Result<String> {
-        let tab_line_enabled = config!(self.config, tab_line).enabled;
-        let split_bg = Bg(config!(self.config, colors).split_bg.to_color()?);
-        let split_fg = Fg(config!(self.config, colors).split_fg.to_color()?);
-        let mut result = String::new();
-        let fcs = FileLayout::line(y, &self.render_cache.span);
-        // Accounted for is used to detect gaps in lines (which should be filled with vertical bars)
-        let mut accounted_for = 0;
-        // Render each component of this line
-        for (c, (fc, rows, range)) in fcs.iter().enumerate() {
-            let layout = self.files.get_raw(fc.clone());
-            let in_file_tree = matches!(layout, Some(FileLayout::FileTree));
-            let in_terminal = matches!(layout, Some(FileLayout::Terminal(_)));
-            // Check if we have encountered an area of discontinuity in the line
-            if range.start != accounted_for {
-                // Discontinuity detected, fill with vertical bar!
-                let fill_length = range.start.saturating_sub(accounted_for);
-                result += &format!("{split_bg}{split_fg}");
-                for at in 0..fill_length.saturating_sub(1) {
-                    let empty_below = FileLayout::is_empty_at(
-                        y.saturating_add(1),
-                        at + accounted_for,
-                        &self.render_cache.span,
-                    );
-                    let empty_above = FileLayout::is_empty_at(
-                        y.saturating_sub(1),
-                        at + accounted_for,
-                        &self.render_cache.span,
-                    );
-                    if empty_below && empty_above && at != fill_length.saturating_sub(1) {
-                        result += "┼";
-                    } else {
-                        result += "─";
-                    }
-                }
-                result += "┤";
-            }
-            // Render this part of the line
-            let length = range.end.saturating_sub(range.start);
-            let height = rows.end.saturating_sub(rows.start);
-            let rel_y = y.saturating_sub(rows.start);
-            if in_file_tree {
-                // Part of file tree!
-                result += &self.render_file_tree(y, length)?;
-            } else if in_terminal {
-                // Part of terminal!
-                result += &self.render_terminal(fc, rel_y, length, height)?;
-            } else if y == rows.start && tab_line_enabled {
-                // Tab line
-                result += &self.render_tab_line(fc, lua, length)?;
-            } else if y == rows.end.saturating_sub(1) {
-                // Status line
-                result += &self.render_status_line(fc, lua, length)?;
-            } else {
-                // Line of file
-                result += &self.render_file(
-                    fc,
-                    rel_y.saturating_sub(self.push_down),
-                    Size {
-                        w: length,
-                        h: height,
-                    },
-                    sh,
-                )?;
-            }
-            // Insert vertical bar where appropriate
-            if c == fcs.len().saturating_sub(1) {
-                accounted_for = range.end;
-            } else {
-                result += &format!("{split_bg}{split_fg}");
-                result += if fcs[c + 1].2.start == range.end + 1 {
-                    // There is no vertical bar after this part
-                    "│"
-                } else {
-                    // There is a vertical bar after this part
-                    "├"
-                };
-                accounted_for = range.end + 1;
-            }
+    /// Plugin rows are already sorted. Document leaves follow tree order, so
+    /// each row consists of a plugin prefix, document panes and a plugin suffix.
+    pub fn render_line(&mut self, y: usize, lua: &Lua, sh: &SH) -> Result<String> {
+        let area = self.render_cache.editor_area;
+        let parts = self.render_cache.split_rows.get(y).map_or(&[][..], Vec::as_slice);
+        if !area.rows().contains(&y) {
+            return Ok(parts.iter().map(|(_, text)| text.as_str()).collect());
         }
-        // Tack on any last vertical bar that is needed
-        if size.w != accounted_for {
-            // Discontinuity detected at the end, fill with vertical bar!
-            let fill_length = (size.w + 1).saturating_sub(accounted_for);
-            result += &format!("{split_bg}{split_fg}");
-            for at in 0..fill_length {
-                let empty_below = FileLayout::is_empty_at(
-                    y.saturating_add(1),
-                    at + accounted_for,
-                    &self.render_cache.span,
-                );
-                let empty_above = FileLayout::is_empty_at(
-                    y.saturating_sub(1),
-                    at + accounted_for,
-                    &self.render_cache.span,
-                );
-                result += if at == 0 && accounted_for != 0 {
-                    "├"
-                } else if empty_below && empty_above && at != fill_length.saturating_sub(1) {
-                    "┼"
-                } else if empty_below && at != fill_length.saturating_sub(1) {
-                    "┬"
-                } else if empty_above && at != fill_length.saturating_sub(1) {
-                    "┴"
-                } else {
-                    "─"
-                };
+        let prefix = parts.partition_point(|(x, _)| *x < area.left());
+        let mut result: String = parts[..prefix].iter().map(|(_, text)| text.as_str()).collect();
+        let mut x = area.left();
+        for i in 0..self.render_cache.span.len() {
+            let (path, bounds) = &self.render_cache.span[i];
+            if !bounds.rows().contains(&y) {
+                continue;
+            }
+            let bounds = *bounds;
+            self.render_gap(&mut result, y, x..bounds.left())?;
+            let path = path.clone();
+            let row = y - bounds.y as usize;
+            let (w, h) = (bounds.w as usize, bounds.h as usize);
+            let text = match self.files.get_raw(&path) {
+                Some(FileLayout::FileTree) => self.render_file_tree(row, w)?,
+                Some(FileLayout::Terminal(_)) => self.render_terminal(&path, row, w, h)?,
+                _ if row == 0 && config!(self.config, tab_line).enabled => self.render_tab_line(&path, lua, w)?,
+                _ if row + 1 == h => self.render_status_line(&path, lua, w)?,
+                _ => self.render_file(&path, row.saturating_sub(self.push_down), Size { w, h }, sh)?,
+            };
+            result += &text;
+            x = bounds.right();
+        }
+        self.render_gap(&mut result, y, x..area.right())?;
+        if let Some(parts) = self.render_cache.split_rows.get(y) {
+            for (_, text) in &parts[prefix..] {
+                result += text;
             }
         }
         Ok(result)
+    }
+
+    fn render_gap(&self, out: &mut String, y: usize, columns: Range<usize>) -> Result<()> {
+        if !columns.is_empty() {
+            let colors = config!(self.config, colors);
+            out.push_str(&format!("{}{}", Bg(colors.split_bg.to_color()?), Fg(colors.split_fg.to_color()?)));
+            out.extend(columns.map(|x| self.splits.separator_at(x, y, &self.render_cache)));
+        }
+        Ok(())
     }
 
     /// Render a single frame of the editor in it's current state
@@ -221,24 +160,21 @@ impl Editor {
         let Size { w, mut h } = size;
         h = h.saturating_sub(1 + self.push_down);
         // Update the cache before rendering
-        self.update_render_cache(lua, size);
+        self.update_render_cache(lua, size)?;
         // Update the sizes of all tabs in each pane, including hidden tabs.
-        let line_numbers = config!(self.config, line_numbers);
-        let number_padding = line_numbers.enabled.then(|| {
-            line_numbers.padding_left + line_numbers.padding_right + 1
-        });
-        drop(line_numbers);
-        for (ptr, rows, columns) in &self.render_cache.span {
-            let Some((tabs, current)) = self.files.get_atom_mut(ptr.clone()) else {
+        for (ptr, bounds) in &self.render_cache.span {
+            let Some((tabs, current)) = self.files.get_atom_mut(ptr) else {
                 continue;
             };
-            let height = rows.end.saturating_sub(rows.start + self.push_down + 1);
+            let height = (bounds.h as usize).saturating_sub(self.push_down + 1);
+            let lines = config!(self.config, line_numbers);
             for file in tabs.iter_mut() {
-                let gutter = number_padding.map_or(0, |padding| {
-                    let digits = file.doc.len_lines().checked_ilog10().unwrap_or(0) as usize + 1;
-                    padding + digits
-                });
-                file.doc.size = Size { w: columns.len().saturating_sub(gutter), h: height };
+                let gutter = lines.gutter(file.doc.len_lines());
+                let viewport = Size { w: (bounds.w as usize).saturating_sub(gutter), h: height };
+                if file.doc.size != viewport {
+                    file.doc.size = viewport;
+                    file.doc.bring_cursor_in_viewport();
+                }
             }
             // Only the visible tab needs freshly prepared lines and syntax state.
             let Some(file) = tabs.get_mut(*current) else {
@@ -254,7 +190,7 @@ impl Editor {
         // Render each line of the document
         let syntax = config!(self.config, syntax);
         for y in 0..size.h {
-            let line = self.render_line(y, size, lua, &syntax)?;
+            let line = self.render_line(y, lua, &syntax)?;
             self.terminal.goto(0, y);
             self.terminal.push_rendered_row(&line);
         }
@@ -271,43 +207,19 @@ impl Editor {
 
     /// Function to calculate the cursor's position on screen
     pub fn cursor_position(&self) -> Option<Loc> {
-        let in_file_tree = matches!(
-            self.files.get_raw(self.ptr.clone()),
-            Some(FileLayout::FileTree)
-        );
-        let in_terminal = matches!(
-            self.files.get_raw(self.ptr.clone()),
-            Some(FileLayout::Terminal(_))
-        );
-        match (in_file_tree, in_terminal) {
-            // Move cursor to location within file
-            (false, false) => {
-                let Loc { x, y } = self.try_doc()?.cursor_loc_in_screen()?;
-                for (ptr, rows, cols) in &self.render_cache.span {
-                    if ptr == &self.ptr {
-                        return Some(Loc {
-                            x: cols.start + x + self.dent(),
-                            y: rows.start + y + self.push_down,
-                        });
-                    }
-                }
-            }
-            // Move cursor to location within a terminal
-            (false, true) => {
-                if let Some(loc) = self.render_cache.term_cursor {
-                    for (ptr, rows, cols) in &self.render_cache.span {
-                        if ptr == &self.ptr {
-                            return Some(Loc {
-                                x: cols.start + loc.x,
-                                y: rows.start + loc.y,
-                            });
-                        }
-                    }
-                }
-            }
-            _ => (),
+        if self.splits.active() {
+            return self.splits.cursor();
         }
-        None
+        let (_, area) = self.render_cache.span.iter().find(|(path, _)| path == &self.ptr)?;
+        let local = match self.files.get_raw(&self.ptr)? {
+            FileLayout::Terminal(_) => self.render_cache.term_cursor?,
+            FileLayout::Atom(_, _) => {
+                let cursor = self.try_doc()?.cursor_loc_in_screen()?;
+                Loc::at(cursor.x + self.dent(), cursor.y + self.push_down)
+            }
+            _ => return None,
+        };
+        Some(Loc::at(area.left() + local.x, area.y as usize + local.y))
     }
 
     /// Render the lines of the document
@@ -332,14 +244,15 @@ impl Editor {
         let ln_pad_left = line_numbers.padding_left;
         let ln_pad_right = line_numbers.padding_right;
         drop(line_numbers);
-        let fc = self.files.get(ptr.to_owned()).unwrap();
+        let fc = self.files.get(ptr).unwrap();
         let doc = &fc.doc;
         let selection = doc.selection_loc_bound_disp();
         let has_file = doc.file_name.is_none();
         // Refuse to render help message on splits - awkward edge case
         let help_message_here = config!(self.config, help_message).enabled
             && self.render_cache.help_message_span.contains(&y)
-            && self.files.n_atoms() == 1;
+            && self.files.n_atoms() == 1
+            && self.render_cache.help_message_width + self.dent() < w;
         // Render short of the help message
         let mut total_width = if help_message_here {
             self.render_cache.help_message_width
@@ -357,6 +270,7 @@ impl Editor {
             result += &format!("{editor_fg}{editor_bg}");
         }
         w = w.saturating_sub(total_width);
+        total_width = 0;
         // Render the body of the document if available
         let at_line = y + doc.offset.y;
         if let Some(line) = doc.lines.get(at_line) {
@@ -514,11 +428,8 @@ impl Editor {
         let tab_line = config!(self.config, tab_line);
         let separator_width = usize::from(tab_line.separators);
         let tab_width = config!(self.config, document).tab_width;
-        let doc_idx = self
-            .files
-            .get_atom(ptr.to_owned())
-            .map_or(0, |(_, doc_idx)| doc_idx);
-        for (c, file) in self.files.get_all(ptr.to_vec()).iter().enumerate() {
+        let (tabs, doc_idx) = self.files.get_atom(ptr).unwrap_or_default();
+        for (c, file) in tabs.iter().enumerate() {
             let render = tab_line.render(lua, file, &mut self.feedback);
             length += width(&render, tab_width) + separator_width;
             headers.push(render);
@@ -552,6 +463,9 @@ impl Editor {
             let pushes_over =
                 (current_width + width(header, tab_width) + usize::from(separator_enabled))
                     .saturating_sub(w);
+            if current_width + width(header, tab_width) > w {
+                break;
+            }
             let render_sep = separator_enabled && pushes_over == 0;
             // Calculate the string format
             if c == idx {
@@ -701,7 +615,7 @@ impl Editor {
             .terminal_viewports
             .entry(fc.clone())
             .or_insert_with(|| {
-                let Some(FileLayout::Terminal(term)) = self.files.get_raw(fc.clone()) else {
+                let Some(FileLayout::Terminal(term)) = self.files.get_raw(fc) else {
                     unreachable!("terminal pane must refer to a terminal");
                 };
                 let term = term.lock().unwrap();
@@ -946,7 +860,7 @@ impl Editor {
     /// Append any missed lines to the syntax highlighter
     pub fn update_highlighter(&mut self) {
         if self.active {
-            if let Some(file) = self.files.get_mut(self.ptr.clone()) {
+            if let Some(file) = self.files.get_mut(&self.ptr) {
                 Self::append_highlight(file);
             }
         }
@@ -965,37 +879,18 @@ impl Editor {
 
     /// Gets a mutable reference to the current document's highlighter.
     pub fn highlighter(&mut self) -> &mut Highlighter {
-        &mut self.files.get_mut(self.ptr.clone()).unwrap().highlighter
+        &mut self.files.get_mut(&self.ptr).unwrap().highlighter
     }
 
     /// Reload the whole document in the highlighter
     pub fn reload_highlight(&mut self) {
-        if let Some(file) = self.files.get_mut(self.ptr.clone()) {
+        if let Some(file) = self.files.get_mut(&self.ptr) {
             file.highlighter.run(&file.doc.lines);
         }
     }
 
     /// Work out how much to push the document to the right (to make way for line numbers)
     pub fn dent(&self) -> usize {
-        if let Some((_, doc)) = self.files.get_atom(self.ptr.clone()) {
-            self.dent_for(&self.ptr, doc)
-        } else {
-            0
-        }
-    }
-
-    /// Work out how much to push the document to the right (to make way for line numbers)
-    pub fn dent_for(&self, at: &[usize], doc: usize) -> usize {
-        if config!(self.config, line_numbers).enabled {
-            let padding_left = config!(self.config, line_numbers).padding_left;
-            let padding_right = config!(self.config, line_numbers).padding_right;
-            if let Some((fcs, _)) = self.files.get_atom(at.to_owned()) {
-                fcs[doc].doc.len_lines().to_string().len() + 1 + padding_left + padding_right
-            } else {
-                0
-            }
-        } else {
-            0
-        }
+        self.try_doc().map_or(0, |doc| config!(self.config, line_numbers).gutter(doc.len_lines()))
     }
 }

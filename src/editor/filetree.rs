@@ -380,7 +380,6 @@ impl Editor {
             // Calculate display proportions
             let total_width = size().map(|s| s.w as f64).unwrap_or(1.0);
             let width = config!(self.config, file_tree).width as f64 / total_width;
-            let other = 1.0 - width as f64;
             // Set up file tree values
             self.old_ptr = self.ptr.clone();
             self.render_cache.file_tree_offset = 0;
@@ -392,42 +391,23 @@ impl Editor {
             }
             // Wrap existing file layout in new file layout
             let files = std::mem::take(&mut self.files);
-            self.files =
-                FileLayout::SideBySide(vec![(FileLayout::FileTree, width), (files, other)]);
+            self.files = FileLayout::Split {
+                horizontal: true,
+                share: width,
+                children: Box::new([FileLayout::FileTree, files]),
+            };
             self.ptr = vec![0];
         }
     }
 
-    /// Close the file tree
+    /// The file tree always wraps the existing tree on the left.
     pub fn close_file_tree(&mut self) {
-        if let Some(FileLayout::SideBySide(layouts)) = self.files.get_raw(vec![]) {
-            let in_file_tree = matches!(
-                self.files.get_raw(self.ptr.clone()),
-                Some(FileLayout::FileTree)
-            );
-            // Locate where the file tree is
-            let ftp = layouts
-                .iter()
-                .position(|(l, _)| matches!(l, FileLayout::FileTree));
-            if let Some(at) = ftp {
-                // Delete the file tree
-                self.files.remove(vec![at]);
-                // Clear up any leftovers sidebyside
-                if let FileLayout::SideBySide(layouts) = &mut self.files {
-                    if layouts.len() == 1 {
-                        // Remove leftover
-                        let layout = std::mem::take(&mut layouts[0].0);
-                        self.files = layout;
-                    }
-                }
-                // Reset pointer back to what it used to be IF we're in the file tree
-                if in_file_tree {
-                    self.ptr = self.old_ptr.clone();
-                } else if !self.ptr.is_empty() {
-                    // If we're outside the file tree
-                    // just take the existing pointer and remove file tree aspect
-                    self.ptr.remove(0);
-                }
+        if self.file_tree_is_open() {
+            self.files.close_pane(&mut vec![0]);
+            if self.ptr.first() == Some(&0) {
+                self.ptr.clone_from(&self.old_ptr);
+            } else if !self.ptr.is_empty() {
+                self.ptr.remove(0);
             }
         }
     }
@@ -443,13 +423,7 @@ impl Editor {
 
     /// Determine whether the file tree is open
     pub fn file_tree_is_open(&self) -> bool {
-        if let Some(FileLayout::SideBySide(layouts)) = self.files.get_raw(vec![]) {
-            layouts
-                .iter()
-                .any(|(layout, _)| matches!(layout, FileLayout::FileTree))
-        } else {
-            false
-        }
+        matches!(&self.files, FileLayout::Split {children, ..} if matches!(children[0], FileLayout::FileTree))
     }
 
     /// Move file tree selection upwards
@@ -618,7 +592,7 @@ impl Editor {
     pub fn file_tree_delete(&mut self) -> Result<()> {
         if let Some(file_name) = &self.file_tree_selection.clone() {
             let path = get_absolute_path(file_name).unwrap_or_else(|| file_name.clone());
-            let open = self.files.find(vec![], &path).is_some();
+            let open = self.files.find(&path).is_some();
             let question = if open {
                 format!("Delete {file_name} and close its open tabs without saving? [y/N]")
             } else {
@@ -628,7 +602,7 @@ impl Editor {
             if prompt.trim().eq_ignore_ascii_case("y") {
                 if file_or_dir(file_name) == "file" {
                     std::fs::remove_file(file_name)?;
-                    while let Some((pane, index)) = self.files.find(vec![], &path) {
+                    while let Some((pane, index)) = self.files.find(&path) {
                         if let Some((tabs, selected)) = self.files.get_atom_mut(pane) {
                             tabs.remove(index);
                             *selected = if *selected > index { *selected - 1 } else {

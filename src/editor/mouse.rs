@@ -59,23 +59,25 @@ impl Editor {
             .render_cache
             .span
             .iter()
-            .find(|(_, rows, cols)| rows.contains(&row) && cols.contains(&col));
-        if let Some((idx, rows, cols)) = at_idx {
+            .find(|(_, area)| area.contains(col as i64, row as i64));
+        if let Some((idx, area)) = at_idx {
+            let area = *area;
             let idx = idx.clone();
             // Calculate the current dent in this split
-            match self.files.get_raw(idx.clone()) {
-                Some(FileLayout::Atom(_, doc_idx)) => {
-                    let dent = self.dent_for(&idx, *doc_idx);
+            match self.files.get_raw(&idx) {
+                Some(FileLayout::Atom(tabs, doc_idx)) => {
+                    let Some(file) = tabs.get(*doc_idx) else { return MouseLocation::Out };
+                    let dent = config!(self.config, line_numbers).gutter(file.doc.len_lines());
                     // Split that user clicked in located - adjust event location
                     let clicked = Loc {
-                        x: col.saturating_sub(cols.start),
-                        y: row.saturating_sub(rows.start),
+                        x: col - area.left(),
+                        y: row - area.y as usize,
                     };
                     // Work out where the user clicked
                     if clicked.y == 0 && tab_enabled {
                         // Clicked on tab line
                         let (tabs, _, offset) =
-                            self.get_tab_parts(&idx, lua, cols.end.saturating_sub(cols.start));
+                            self.get_tab_parts(&idx, lua, area.w as usize);
                         // Try to work out which tab we clicked on
                         let separator_width = usize::from(config!(self.config, tab_line).separators);
                         let tab_width = config!(self.config, document).tab_width;
@@ -90,28 +92,17 @@ impl Editor {
                         }
                         // Did not click on a tab
                         MouseLocation::Out
-                    } else if clicked.y == rows.end.saturating_sub(1) {
-                        // Clicked on status line
+                    } else if clicked.y + 1 == area.h as usize || clicked.x < dent {
                         MouseLocation::Out
-                    } else if clicked.x < dent {
-                        // Clicked on line numbers
-                        MouseLocation::Out
-                    } else if let Some((fcs, ptr)) = self.files.get_atom(idx.clone()) {
-                        // Clicked on document
-                        let offset = fcs[ptr].doc.offset;
-                        MouseLocation::File(
-                            idx.clone(),
-                            Loc {
-                                x: clicked.x.saturating_sub(dent) + offset.x,
-                                y: clicked.y.saturating_sub(tab) + offset.y,
-                            },
-                        )
                     } else {
-                        // We can't seem to get the atom for some reason, just default to Out
-                        MouseLocation::Out
+                        let offset = file.doc.offset;
+                        MouseLocation::File(idx, Loc {
+                            x: clicked.x - dent + offset.x,
+                            y: clicked.y.saturating_sub(tab) + offset.y,
+                        })
                     }
                 }
-                Some(FileLayout::FileTree) => MouseLocation::FileTree(row + self.render_cache.file_tree_offset),
+                Some(FileLayout::FileTree) => MouseLocation::FileTree(row - area.y as usize + self.render_cache.file_tree_offset),
                 Some(FileLayout::Terminal(_)) => MouseLocation::Terminal(idx),
                 _ => MouseLocation::Out,
             }

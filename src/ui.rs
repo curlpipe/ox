@@ -31,6 +31,117 @@ use std::sync::LazyLock;
 #[cfg(not(target_os = "windows"))]
 use synoptic::Regex;
 
+/// The same four edges drive Lua commands, split allocation and navigation.
+#[derive(Clone, Copy)]
+pub enum Edge {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+impl Edge {
+    pub const ALL: [(&'static str, Self); 4] = [
+        ("left", Self::Left),
+        ("right", Self::Right),
+        ("up", Self::Up),
+        ("down", Self::Down),
+    ];
+
+    pub fn horizontal(self) -> bool {
+        matches!(self, Self::Left | Self::Right)
+    }
+
+    pub fn first(self) -> bool {
+        matches!(self, Self::Left | Self::Up)
+    }
+}
+
+/// Terminal cell bounds shared by document panes, plugin splits and widgets.
+/// Signed origins allow anchors to extend past the top or left before clipping.
+#[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rect {
+    pub x: i64,
+    pub y: i64,
+    pub w: i64,
+    pub h: i64,
+}
+
+impl From<Size> for Rect {
+    fn from(size: Size) -> Self {
+        Self {
+            w: size.w as i64,
+            h: size.h as i64,
+            ..Self::default()
+        }
+    }
+}
+
+impl Rect {
+    pub fn axis(self, horizontal: bool) -> i64 {
+        if horizontal { self.w } else { self.h }
+    }
+
+    /// Take a strip along the layout axis, preserving the full cross axis.
+    pub fn slice(self, horizontal: bool, offset: i64, length: i64) -> Self {
+        if horizontal {
+            Self { x: self.x + offset, w: length, ..self }
+        } else {
+            Self { y: self.y + offset, h: length, ..self }
+        }
+    }
+
+    /// Divide into two adjacent panes and their one-cell separator.
+    pub fn divide(self, horizontal: bool, first: i64) -> (Self, Self, Self) {
+        let remaining = self.axis(horizontal) - first - 1;
+        (
+            self.slice(horizontal, 0, first),
+            self.slice(horizontal, first, 1),
+            self.slice(horizontal, first + 1, remaining),
+        )
+    }
+
+    pub fn contains(self, x: i64, y: i64) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn inset(self, n: i64) -> Self {
+        Self {
+            x: self.x + n,
+            y: self.y + n,
+            w: (self.w - 2 * n).max(0),
+            h: (self.h - 2 * n).max(0),
+        }
+    }
+
+    pub fn intersect(self, b: Self) -> Self {
+        let x = self.x.max(b.x);
+        let y = self.y.max(b.y);
+        Self {
+            x,
+            y,
+            w: ((self.x + self.w).min(b.x + b.w) - x).max(0),
+            h: ((self.y + self.h).min(b.y + b.h) - y).max(0),
+        }
+    }
+
+    pub fn visible(self) -> bool {
+        self.w > 0 && self.h > 0
+    }
+
+    pub fn left(self) -> usize {
+        self.x as usize
+    }
+
+    pub fn right(self) -> usize {
+        (self.x + self.w) as usize
+    }
+
+    pub fn rows(self) -> std::ops::Range<usize> {
+        self.y as usize..(self.y + self.h) as usize
+    }
+}
+
 /// Printing macro
 #[macro_export]
 macro_rules! display {

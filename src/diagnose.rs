@@ -15,12 +15,43 @@ mod fonts;
 mod versions;
 use display::{Palette, Row, Tone, absolute, clean};
 
+/// Finish shares the local checks with --diagnose. Never print over the
+/// running editor, contact GitHub or execute a user's configuration here.
+pub fn setup_warnings(source: &str) -> Vec<String> {
+    let mut tips = Vec::new();
+    binary(&mut tips, |_| {});
+    terminal(&mut tips, |_| {});
+    fonts::detect().recommend(source, &mut tips);
+    let lua = Lua::new();
+    if let Err(error) = syntax(&lua, source) {
+        tips.push(format!("Fix the configuration error: {error}"));
+    }
+    let check = |tips: &mut Vec<String>| -> mlua::Result<()> {
+        config::setup_worker(&lua)?;
+        let manager = plugin_manager(&lua)?;
+        let (_, configured, dirs) = inventory(&manager, source, tips)?;
+        external::requirements(&configured, tips);
+        for file in configured {
+            let (_, code, location) = plugin_source(&file, true, &dirs, None, tips);
+            if matches!(location, Location::Missing) {
+                tips.push(format!("Check the installation of {}.", clean(&file)));
+            }
+            inspect_plugin(&lua, &manager, code, &clean(&file), true, tips)?;
+        }
+        Ok(())
+    };
+    if let Err(error) = check(&mut tips) {
+        tips.push(format!("Could not check plugins: {error}"));
+    }
+    tips
+}
+
 pub fn run(config_path: &str) {
     let palette = Palette::detect();
     let mut tips = Vec::new();
     println!("{}", palette.paint("Ox diagnostics", Tone::Heading));
     let lua = Lua::new();
-    if let Err(e) = external::setup(&lua) {
+    if let Err(e) = config::setup_worker(&lua) {
         tips.push(format!("Check plugin API initialisation: {e}"));
     }
     let releases = external::get(
@@ -35,9 +66,9 @@ pub fn run(config_path: &str) {
         os_version()
     );
     palette.heading("Running binary and PATH");
-    binary(&mut tips);
+    binary(&mut tips, |line| println!("{line}"));
     palette.heading("Terminal");
-    terminal(&mut tips);
+    terminal(&mut tips, |line| println!("{line}"));
     let fonts = fonts::detect();
     fonts.report();
     palette.heading("Configuration");
@@ -102,6 +133,7 @@ fn syntax(lua: &Lua, source: &str) -> Result<(), String> {
         .map(drop)
         .map_err(|e| clean(&e.to_string()))
 }
+
 fn os_version() -> String {
     #[cfg(target_os = "linux")]
     if let Ok(info) = fs::read_to_string("/etc/os-release") {
@@ -148,7 +180,7 @@ fn execute_access(path: &Path) -> io::Result<()> {
         .map(drop)
 }
 
-fn binary(tips: &mut Vec<String>) {
+fn binary(tips: &mut Vec<String>, log: impl Fn(std::fmt::Arguments)) {
     let current = env::current_exe();
     let mut paths = Vec::new();
     let name = format!("ox{}", env::consts::EXE_SUFFIX);
@@ -178,9 +210,12 @@ fn binary(tips: &mut Vec<String>) {
             _ if paths.iter().any(|p| same(p)) => "on PATH",
             _ => "not on PATH",
         };
-        println!("  • This installation: {} ({state})", absolute(&path));
+        log(format_args!(
+            "  • This installation: {} ({state})",
+            absolute(&path)
+        ));
         match execute_access(&path) {
-            Ok(()) => println!("    Execute permission: OK"),
+            Ok(()) => log(format_args!("    Execute permission: OK")),
             Err(e) => tips.push(format!(
                 "Check execute permissions for {}: {e}",
                 absolute(&path)
@@ -189,10 +224,10 @@ fn binary(tips: &mut Vec<String>) {
         #[cfg(unix)]
         if let Ok(metadata) = path.metadata() {
             use std::os::unix::fs::PermissionsExt;
-            println!(
+            log(format_args!(
                 "    Permissions: {:04o}",
                 metadata.permissions().mode() & 0o7777
-            );
+            ));
         }
     } else {
         tips.push(
@@ -208,7 +243,10 @@ fn binary(tips: &mut Vec<String>) {
             Ok(()) if Some(path) == first => "first on PATH".into(),
             Ok(()) => "on PATH".into(),
         };
-        println!("  • Other installation: {} ({state})", absolute(path));
+        log(format_args!(
+            "  • Other installation: {} ({state})",
+            absolute(path)
+        ));
     }
     match first {
         None => tips.push(format!(
@@ -221,17 +259,18 @@ fn binary(tips: &mut Vec<String>) {
         _ => (),
     }
 }
-fn terminal(tips: &mut Vec<String>) {
-    println!(
+
+fn terminal(tips: &mut Vec<String>, log: impl Fn(std::fmt::Arguments)) {
+    log(format_args!(
         "TTY: stdin={} stdout={} stderr={}",
         io::stdin().is_terminal(),
         io::stdout().is_terminal(),
         io::stderr().is_terminal()
-    );
+    ));
     match crossterm::terminal::size() {
-        Ok((w, h)) if w > 0 && h > 0 => println!("Size: {w} columns x {h} rows"),
+        Ok((w, h)) if w > 0 && h > 0 => log(format_args!("Size: {w} columns x {h} rows")),
         _ => {
-            println!("Size: unavailable");
+            log(format_args!("Size: unavailable"));
             if io::stdout().is_terminal() {
                 tips.push(
                     "Resize the terminal and rerun 'ox --diagnose' to check its dimensions.".into(),
@@ -243,10 +282,10 @@ fn terminal(tips: &mut Vec<String>) {
         u16::MAX => "24-bit true colour".to_owned(),
         n => n.to_string(),
     };
-    println!(
+    log(format_args!(
         "Estimated colours: {colours}; Ox true colour: {}",
         ui::supports_true_color()
-    );
+    ));
     for key in [
         "COLORTERM",
         "TERM_PROGRAM",
@@ -256,7 +295,7 @@ fn terminal(tips: &mut Vec<String>) {
         "LANG",
     ] {
         if let Ok(value) = env::var(key) {
-            println!("{key}={value:?}");
+            log(format_args!("{key}={value:?}"));
         }
     }
     for (key, label) in [
@@ -268,7 +307,7 @@ fn terminal(tips: &mut Vec<String>) {
         ("NO_COLOR", "NO_COLOR"),
     ] {
         if env::var_os(key).is_some() {
-            println!("{label} detected");
+            log(format_args!("{label} detected"));
         }
     }
 }

@@ -446,6 +446,8 @@ dependencies = [
  "regex",
  "shellexpand",
  "synoptic",
+ "unicode-segmentation",
+ "unicode-width 0.2.3",
  "windows-sys 0.101.0",
 ]
 

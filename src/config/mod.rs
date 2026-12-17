@@ -5,7 +5,7 @@ use mlua::prelude::*;
 use std::fmt::{Display, Error, Formatter};
 use std::sync::{Arc, Mutex};
 
-mod assistant;
+pub mod assistant;
 mod colors;
 mod editor;
 mod filetree;
@@ -15,7 +15,6 @@ mod keys;
 mod runner;
 mod tasks;
 
-pub use assistant::Assistant;
 pub use colors::{Color, Colors};
 pub use filetree::FileTree;
 pub use highlighting::SyntaxHighlighting;
@@ -114,6 +113,14 @@ pub struct Config {
     pub task_manager: Arc<Mutex<TaskManager>>,
 }
 
+/// Background downloads and diagnostics use the same bounded HTTP client.
+pub fn setup_worker(lua: &Lua) -> LuaResult<()> {
+    register_process_output(lua)?;
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
+    lua.load(PLUGIN_NETWORKING).exec()?;
+    lua.globals().get::<LuaTable>("http")?.set("bounded", true)
+}
+
 /// Install the process bridge used by the Lua shell
 pub fn register_process_output(lua: &Lua) -> LuaResult<()> {
     lua.globals().set(
@@ -162,10 +169,14 @@ impl Config {
 
         // Set up the task manager
         let task_manager = Arc::new(Mutex::new(TaskManager::default()));
-        let task_manager_clone = Arc::clone(&task_manager);
-        std::thread::spawn(move || loop {
-            task_manager_clone.lock().unwrap().cycle();
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        // Short-lived sessions (including setup) should release their timer thread.
+        let timer = Arc::downgrade(&task_manager);
+        std::thread::spawn(move || {
+            while let Some(manager) = timer.upgrade() {
+                manager.lock().unwrap().cycle();
+                drop(manager);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         });
 
         // Push in configuration globals

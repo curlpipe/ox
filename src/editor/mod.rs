@@ -70,6 +70,7 @@ pub struct Editor {
     pub macro_man: MacroMan,
     /// Render cache
     pub render_cache: RenderCache,
+    pub splits: crate::splits::Splits,
     /// For storing the current file tree value
     pub file_tree: Option<FileTree>,
     /// The selected file in the file tree
@@ -100,6 +101,7 @@ impl Editor {
             alt_click_state: None,
             macro_man: MacroMan::default(),
             render_cache: RenderCache::default(),
+            splits: Default::default(),
             file_tree: None,
             file_tree_selection: None,
             old_ptr: vec![],
@@ -114,7 +116,7 @@ impl Editor {
 
     /// Function to create a new document (without moving to it)
     pub fn blank(&mut self) -> Result<()> {
-        let mut size = size()?;
+        let mut size = self.splits.screen.map_or_else(size, Ok)?;
         size.h = size.h.saturating_sub(1 + self.push_down);
         let mut doc = Document::new(size);
         doc.set_tab_width(config!(self.config, document).tab_width);
@@ -130,14 +132,15 @@ impl Editor {
             file_type: Some(FileType::default()),
             doc,
         };
-        if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
-            if *ptr + 1 >= files.len() {
-                files.push(file);
-            } else {
-                files.insert(*ptr + 1, file);
-            }
+        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
+            files.insert((*ptr + 1).min(files.len()), file);
         }
         Ok(())
+    }
+
+    pub fn open_pane(&mut self, edge: crate::ui::Edge, pane: FileLayout) {
+        self.files.split(&mut self.ptr, edge, pane);
+        self.cache_old_ptr(&self.ptr.clone());
     }
 
     /// Create a new document and move to it
@@ -149,9 +152,12 @@ impl Editor {
 
     /// Create a blank document if none are already opened
     pub fn new_if_empty(&mut self) -> Result<()> {
+        if self.splits.fullscreen() && self.files.len() == 0 {
+            return Ok(());
+        }
         let cache = self.ptr.clone();
         // For each atom, ensure they have files in them
-        while let Some(empty_idx) = self.files.empty_atoms(vec![]) {
+        while let Some(empty_idx) = self.files.empty_atom() {
             // This atom doesn't have a file in it, add a blank one and enable greeting message
             self.ptr = empty_idx;
             self.blank()?;
@@ -165,13 +171,9 @@ impl Editor {
     /// Function to open a document into the editor
     pub fn open(&mut self, file_name: &str) -> Result<()> {
         let file = self.open_fc(file_name)?;
-        if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
+        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
             // Atom already exists
-            if *ptr + 1 >= files.len() {
-                files.push(file);
-            } else {
-                files.insert(*ptr + 1, file);
-            }
+            files.insert((*ptr + 1).min(files.len()), file);
         } else {
             // Atom ought to be created
             self.files = FileLayout::Atom(vec![file], 0);
@@ -238,7 +240,7 @@ impl Editor {
             if os.kind() == ErrorKind::NotFound || os.kind() == ErrorKind::IsADirectory {
                 // Create a new document if not found
                 self.blank()?;
-                if let Some((files, _)) = self.files.get_atom_mut(self.ptr.clone()) {
+                if let Some((files, _)) = self.files.get_atom_mut(&self.ptr) {
                     let file = files.last_mut().unwrap();
                     file.doc.file_name = Some(file_name);
                     // Work out information for the document
@@ -267,7 +269,7 @@ impl Editor {
 
     /// Determine if a file is already open
     pub fn already_open(&mut self, abs_path: &str) -> Option<(Vec<usize>, usize)> {
-        self.files.find(vec![], abs_path)
+        self.files.find(abs_path)
     }
 
     /// save the document to the disk
@@ -304,7 +306,7 @@ impl Editor {
             if switch {
                 let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
                 let tab_width = config!(self.config, document).tab_width;
-                if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
+                if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
                     let file = files.get_mut(*ptr).unwrap();
                     // Set the file name
                     file.doc.file_name = Some(path);
@@ -353,48 +355,38 @@ impl Editor {
 
     /// Quit the editor
     pub fn quit(&mut self) -> Result<()> {
-        match self.files.get_raw(self.ptr.clone()) {
+        match self.files.get_raw(&self.ptr) {
             Some(FileLayout::Atom(fcs, ptr)) => {
-                let last_file = fcs.len() == 1;
-                // Remove the file that is currently open and selected
-                let msg =
-                    "This document isn't saved, press Ctrl + Q to force quit or Esc to cancel";
-                let doc = &fcs[*ptr].doc;
-                if doc.is_saved() || self.confirm(msg)? {
-                    let (fcs, ptr) = self.files.get_atom_mut(self.ptr.clone()).unwrap();
-                    fcs.remove(*ptr);
+                let msg = "This document isn't saved, press Ctrl + Q to force quit or Esc to cancel";
+                if !fcs[*ptr].doc.is_saved() && !self.confirm(msg)? {
+                    return Ok(());
+                }
+                let (files, current) = self.files.get_atom_mut(&self.ptr).unwrap();
+                files.remove(*current);
+                if files.is_empty() {
+                    self.files.close_pane(&mut self.ptr);
+                } else {
                     self.prev();
                 }
-                // Perform cleanup / pointer reassignment if this atom is now empty
-                if last_file {
-                    // Clean up the file structure
-                    self.files.clean_up();
-                    // Find a new pointer position
-                    self.ptr = self.files.new_pointer_position(&self.ptr);
-                    // Clean up the redundant sidebyside/toptobottom
-                    self.ptr = self.files.clean_up_multis(self.ptr.clone());
-                }
             }
-            Some(FileLayout::Terminal(_)) => {
-                self.files.remove(self.ptr.clone());
-                // Find a new pointer position
-                self.ptr = self.files.new_pointer_position(&self.ptr);
-                // Clean up the redundant sidebyside/toptobottom
-                self.ptr = self.files.clean_up_multis(self.ptr.clone());
-            }
+            Some(FileLayout::Terminal(_)) => self.files.close_pane(&mut self.ptr),
             _ => (),
         }
-        // If there are no longer any active atoms, quit the entire editor
+        // A plugin may keep running after the last document closes.
         self.active = !matches!(
             self.files,
             FileLayout::None | FileLayout::FileTree | FileLayout::Terminal(_)
         );
+        if !self.active {
+            self.splits.promote_last();
+            self.active = !self.splits.is_empty();
+        }
         Ok(())
     }
 
     /// Move to the next document opened in the editor
     pub fn next(&mut self) {
-        if let Some((files, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
+        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
             if *ptr + 1 < files.len() {
                 *ptr += 1;
                 self.update_cwd();
@@ -404,7 +396,7 @@ impl Editor {
 
     /// Move to the previous document opened in the editor
     pub fn prev(&mut self) {
-        if let Some((_, ptr)) = self.files.get_atom_mut(self.ptr.clone()) {
+        if let Some((_, ptr)) = self.files.get_atom_mut(&self.ptr) {
             if *ptr != 0 {
                 *ptr = ptr.saturating_sub(1);
                 self.update_cwd();
@@ -426,19 +418,19 @@ impl Editor {
 
     /// Try to get a document
     pub fn try_doc(&self) -> Option<&Document> {
-        self.files.get(self.ptr.clone()).map(|file| &file.doc)
+        self.files.get(&self.ptr).map(|file| &file.doc)
     }
 
     /// Try to get a document
     pub fn try_doc_mut(&mut self) -> Option<&mut Document> {
         self.files
-            .get_mut(self.ptr.clone())
+            .get_mut(&self.ptr)
             .map(|file| &mut file.doc)
     }
 
     /// Returns a document at a certain index
     pub fn get_doc(&mut self, idx: usize) -> &mut Document {
-        &mut self.files.get_atom_mut(self.ptr.clone()).unwrap().0[idx].doc
+        &mut self.files.get_atom_mut(&self.ptr).unwrap().0[idx].doc
     }
 
     /// Load the configuration values
@@ -506,7 +498,7 @@ impl Editor {
 
     /// Handle key event
     pub fn handle_key_event(&mut self, modifiers: KMod, code: KCode) -> Result<()> {
-        match self.files.get_raw_mut(self.ptr.clone()) {
+        match self.files.get_raw_mut(&self.ptr) {
             // File tree key behaviour
             Some(FileLayout::FileTree) => match (modifiers, code) {
                 (KMod::NONE, KCode::Up) => self.file_tree_select_up(),

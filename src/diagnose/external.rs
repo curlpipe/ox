@@ -1,13 +1,6 @@
-use super::{Palette, Tone, absolute, clean, config, execute_access};
+use super::{Palette, Tone, absolute, clean, execute_access};
 use mlua::{Lua, ObjectLike, Table};
 use std::{collections::BTreeSet, env, path::PathBuf};
-
-pub fn setup(lua: &Lua) -> mlua::Result<()> {
-    config::register_process_output(lua)?;
-    lua.load(config::PLUGIN_BOOTSTRAP).exec()?;
-    lua.load(config::PLUGIN_NETWORKING).exec()?;
-    lua.globals().get::<Table>("http")?.set("bounded", true)
-}
 
 // Only fixed GitHub endpoints are passed to the shell-based networking API.
 pub fn get(lua: &Lua, url: &str) -> String {
@@ -109,13 +102,40 @@ fn helper(lua: &Lua, file: &str, script: &str, supported: bool, tips: &mut Vec<S
     }
 }
 
+const PYTHON_PLUGINS: [(&str, &str, &str, Option<&str>); 3] = [
+    ("emmet.lua", "emmet", "py-emmet", Some("oxemmet.py")),
+    ("live_html.lua", "flask", "Flask", Some("livehtml.py")),
+    ("discord_rpc.lua", "discordrpc", "discord-rpc", None),
+];
+
+// Setup can check PATH before installation. Leave command execution and
+// module imports to the full diagnostic report.
+pub fn requirements(configured: &BTreeSet<String>, tips: &mut Vec<String>) {
+    if configured.contains("git.lua") && find("git").is_none() {
+        tips.push("Add Git to PATH for git.lua.".into());
+    }
+    if find("curl").is_none() {
+        tips.push("Add curl to PATH for plugin networking.".into());
+    }
+    for (file, ..) in PYTHON_PLUGINS {
+        if !configured.contains(file) {
+            continue;
+        }
+        if cfg!(windows) && file != "emmet.lua" {
+            tips.push(format!(
+                "{file}: background processes are unsupported on Windows."
+            ));
+        } else if find("python").is_none()
+            && (file == "discord_rpc.lua" || find("python3").is_none())
+        {
+            tips.push(format!("Check Python on PATH for {file}."));
+        }
+    }
+}
+
 fn python(lua: &Lua, shell: &Table, configured: &BTreeSet<String>, tips: &mut Vec<String>) {
     let python = binary(shell, &["python", "python3"], "Python ");
-    for (file, module, package, script) in [
-        ("emmet.lua", "emmet", "py-emmet", Some("oxemmet.py")),
-        ("live_html.lua", "flask", "Flask", Some("livehtml.py")),
-        ("discord_rpc.lua", "discordrpc", "discord-rpc", None),
-    ] {
+    for (file, module, package, script) in PYTHON_PLUGINS {
         if !configured.contains(file) {
             continue;
         }

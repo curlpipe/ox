@@ -104,6 +104,17 @@ pub struct LineNumbers {
     pub padding_right: usize,
 }
 
+impl LineNumbers {
+    /// Include both margins and the separator, even for an empty document.
+    pub fn gutter(&self, lines: usize) -> usize {
+        if !self.enabled {
+            return 0;
+        }
+        let digits = lines.max(1).ilog10() as usize + 1;
+        self.padding_left + digits + self.padding_right + 1
+    }
+}
+
 impl Default for LineNumbers {
     fn default() -> Self {
         Self {
@@ -339,7 +350,7 @@ impl StatusLine {
     /// Take the configuration information and render the status line
     pub fn render(&self, ptr: &[usize], editor: &Editor, lua: &Lua, w: usize) -> LuaRes<String> {
         let mut result = vec![];
-        let fc = editor.files.get(ptr.to_vec()).unwrap();
+        let fc = editor.files.get(ptr).unwrap();
         let doc = &fc.doc;
         let path = doc.file_name.as_deref().unwrap_or("[No Name]");
         let file_extension = get_file_ext(path);
