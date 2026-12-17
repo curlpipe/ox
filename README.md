@@ -193,11 +193,7 @@ You can open Ox using the command
 ox
 ```
 
-On first launch, Ox opens its built-in setup wizard. Run `ox --config-assist` to open it again. The wizard needs at least 58 columns and 20 rows.
-
-Use **Up/Down** to move through fields and continue into the next or previous stage. **Tab/Shift+Tab** cycles within a stage. **Left/Right** cycles themes and adjusts values in `< >`. **Space** toggles checkboxes. An asterisk marks plugins enabled by default. Press **Ctrl+Q** to skip setup and start Ox.
-
-**Enter** on Review previews the generated Lua. Press **W** or click **Write** to download missing plugins and save the configuration. Ox backs up an existing file before replacing it. Press **Esc** anywhere in setup to exit Ox, cancelling any pending write. After installation and saving, Finish shows local diagnostic warnings. Use **PgUp/PgDn** to scroll longer lists and **Enter** to start Ox. Run `ox --diagnose` for the full report, including online checks.
+At first, if you don't have a configuration file in place, Ox will walk you through a set-up wizard.
 
 When you've completed it, you should be greeted by ox itself, with an empty, unnamed document.
 

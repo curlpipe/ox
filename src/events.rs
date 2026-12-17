@@ -151,18 +151,11 @@ fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<EditorInput> {
 /// Wait for event, but without the task manager (and it hogs editor)
 pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
     loop {
-        if let Some(event) = poll_terminal(editor) {
-            return event;
+        match get_event(editor) {
+            Some(EditorInput::Terminal(CEvent::Key(KeyEvent { kind: KeyEventKind::Release, .. }))) => (),
+            Some(EditorInput::Terminal(event)) => return event,
+            _ => (),
         }
-    }
-}
-
-/// One timed poll lets setup animate downloads while the keyboard is idle.
-pub fn poll_terminal(editor: &mut Editor) -> Option<CEvent> {
-    match get_event(editor) {
-        Some(EditorInput::Terminal(CEvent::Key(KeyEvent { kind: KeyEventKind::Release, .. }))) => None,
-        Some(EditorInput::Terminal(event)) => Some(event),
-        _ => None,
     }
 }
 

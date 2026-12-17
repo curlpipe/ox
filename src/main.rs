@@ -61,7 +61,10 @@ fn main() {
         match config::assistant::run(&cli.config_path, user_config.as_deref()) {
             Ok(config::assistant::Outcome::Exit) => return,
             Ok(config::assistant::Outcome::StartEditor) => (),
-            Err(err) => panic!("{err:?}"),
+            Err(err) => {
+                eprintln!("Ox setup failed: {err}");
+                std::process::exit(1);
+            }
         }
         user_config = Config::get_user_provided_config(&cli.config_path);
     }
@@ -72,21 +75,15 @@ fn main() {
         panic!("{err:?}");
     }
 }
-/// Both setup and normal editing start with an isolated Lua environment.
-fn editor_session(lua: &Lua) -> Result<AnyUserData> {
-    let editor = lua.create_userdata(Editor::new(lua)?)?;
-    lua.globals().set("editor", editor.clone())?;
-    lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    Ok(editor)
-}
-
 /// Run the editor
 #[allow(clippy::too_many_lines)]
 fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<String>) -> Result<()> {
     // Create lua interpreter
     let lua = Lua::new();
 
-    let editor = editor_session(&lua)?;
+    let editor = lua.create_userdata(Editor::new(&lua)?)?;
+    lua.globals().set("editor", editor.clone())?;
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
     handle_lua_error("", lua.load(PLUGIN_NETWORKING).exec(), &mut ged!(mut &editor).feedback);
 
     // Load config and initialise

@@ -149,7 +149,7 @@ struct Widget {
 }
 
 // Layout and paint must agree on every break, including empty and trailing lines.
-pub fn text_rows(text: &str, wrap: bool, columns: i64) -> impl Iterator<Item = &str> {
+fn text_rows(text: &str, wrap: bool, columns: i64) -> impl Iterator<Item = &str> {
     text.split('\n').flat_map(move |line| {
         let mut rest = Some(line);
         std::iter::from_fn(move || {
@@ -440,12 +440,6 @@ impl Splits {
             rest = next;
         }
         if full { Rect::default() } else { rest }
-    }
-
-    pub fn contains(&self, x: u16, y: u16) -> bool {
-        self.list
-            .iter()
-            .any(|p| p.area.get().contains(x.into(), y.into()))
     }
 
     pub fn fullscreen(&self) -> bool {
