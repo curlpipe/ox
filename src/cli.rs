@@ -10,7 +10,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HELP: &str = "\
 Ox: A lightweight and flexible text editor
 
-USAGE: ox [options] [files]
+USAGE: ox [options] [folder] [files]
 
 OPTIONS:
   --help, -h                   : Show this help message
@@ -24,6 +24,7 @@ OPTIONS:
 
 EXAMPLES:
   ox
+  ox ./my-project
   ox test.txt
   ox test.txt test2.txt
   ox /home/user/docs/test.txt

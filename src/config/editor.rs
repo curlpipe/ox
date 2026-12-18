@@ -699,6 +699,15 @@ impl LuaUserData for Editor {
             });
         }
         // Searching and replacing
+        methods.add_method_mut("project_search", |lua, editor, ()| {
+            match editor.project_search(lua) {
+                Ok(()) => (),
+                Err(OxError::Cancelled) => editor.feedback = Feedback::None,
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
+            }
+            editor.needs_rerender = true;
+            Ok(())
+        });
         methods.add_method_mut("search", |lua, editor, ()| {
             if let Err(err) = editor.search(lua) {
                 editor.feedback = Feedback::Error(err.to_string());

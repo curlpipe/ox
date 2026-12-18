@@ -71,12 +71,29 @@ pub struct Editor {
     /// Render cache
     pub render_cache: RenderCache,
     pub splits: crate::splits::Splits,
+    /// Project directory shared by search and the file tree.
+    project_root: Option<String>,
     /// For storing the current file tree value
     pub file_tree: Option<FileTree>,
     /// The selected file in the file tree
     pub file_tree_selection: Option<String>,
     /// For caching a pointer to go back to when in a file tree
     pub old_ptr: Vec<usize>,
+}
+
+fn detect_root(dir: &Path) -> &Path {
+    // Prefer the nearest repository or build manifest, including nested packages.
+    let markers = [
+        ".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod",
+        "pom.xml", "build.gradle", "CMakeLists.txt", "Makefile",
+    ];
+    if let Some(root) = dir.ancestors().find(|p| markers.iter().any(|m| p.join(m).exists())) {
+        return root;
+    }
+    let common = ["src", "lib", "bin", "build", "dist", "tests", "test", "include", "out", "target"];
+    dir.ancestors()
+        .find(|p| p.file_name().and_then(|s| s.to_str()).is_some_and(|s| !common.contains(&s)))
+        .unwrap_or(dir)
 }
 
 impl Editor {
@@ -102,6 +119,7 @@ impl Editor {
             macro_man: MacroMan::default(),
             render_cache: RenderCache::default(),
             splits: Default::default(),
+            project_root: None,
             file_tree: None,
             file_tree_selection: None,
             old_ptr: vec![],
@@ -168,6 +186,26 @@ impl Editor {
         Ok(())
     }
 
+    /// The first named document sets the root until the user chooses another folder.
+    fn detect_project(&mut self, file: &str) {
+        if self.project_root.is_none() {
+            self.project_root = Path::new(file).parent().map(|dir| {
+                detect_root(dir).to_string_lossy().into_owned()
+            });
+        }
+    }
+
+    fn project_root(&self) -> Result<String> {
+        self.project_root.clone().or_else(kaolinite::utils::get_cwd).ok_or(OxError::InvalidPath)
+    }
+
+    /// Explicit folder selection takes precedence over automatic detection.
+    pub fn open_project(&mut self, folder: &str) -> Result<()> {
+        self.project_root = Some(self.open_file_tree(folder)?);
+        self.greet = false;
+        Ok(())
+    }
+
     /// Function to open a document into the editor
     pub fn open(&mut self, file_name: &str) -> Result<()> {
         let file = self.open_fc(file_name)?;
@@ -204,6 +242,9 @@ impl Editor {
         let mut size = size()?;
         size.h = size.h.saturating_sub(1 + self.push_down);
         let mut doc = Document::open(size, file_name)?;
+        if let Some(path) = &doc.file_name {
+            self.detect_project(path);
+        }
         // Collect various data from the document
         let tab_width = config!(self.config, document).tab_width;
         doc.set_tab_width(tab_width);
@@ -224,13 +265,32 @@ impl Editor {
         Ok(file)
     }
 
+    // Both tree clicks and search results should reuse an existing tab.
+    fn focus_file(&mut self, name: &str) -> Result<()> {
+        let ptr = self.ptr.clone();
+        if matches!(self.files.get_raw(&ptr), Some(FileLayout::FileTree)) {
+            self.ptr.clone_from(&self.old_ptr);
+            self.ptr.insert(0, 1);
+        }
+        match self.open(name) {
+            Ok(()) => self.next(),
+            Err(OxError::AlreadyOpen { .. }) => (),
+            Err(err) => {
+                self.ptr = ptr;
+                return Err(err);
+            }
+        }
+        self.update_cwd();
+        Ok(())
+    }
+
     /// Function to ask the user for a file to open
     pub fn open_document(&mut self) -> Result<()> {
         let path = self.path_prompt()?;
-        self.open(&path)?;
-        self.next();
-        self.update_cwd();
-        Ok(())
+        if Path::new(&path).is_dir() {
+            return self.open_project(&path);
+        }
+        self.focus_file(&path)
     }
 
     /// Function to try opening a document, and if it doesn't exist, create it
@@ -240,6 +300,8 @@ impl Editor {
             if os.kind() == ErrorKind::NotFound || os.kind() == ErrorKind::IsADirectory {
                 // Create a new document if not found
                 self.blank()?;
+                let file_name = std::path::absolute(file_name)?.to_string_lossy().into_owned();
+                self.detect_project(&file_name);
                 if let Some((files, _)) = self.files.get_atom_mut(&self.ptr) {
                     let file = files.last_mut().unwrap();
                     file.doc.file_name = Some(file_name);
@@ -305,6 +367,7 @@ impl Editor {
             };
             if switch {
                 let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
+                self.detect_project(&path);
                 let tab_width = config!(self.config, document).tab_width;
                 if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
                     let file = files.get_mut(*ptr).unwrap();

@@ -112,11 +112,16 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
-    for (c, file) in cli.to_open.iter().enumerate() {
+    let (folders, files): (Vec<_>, Vec<_>) = cli.to_open.iter()
+        .partition(|path| file_or_dir(path) == "directory");
+    if folders.len() > 1 {
+        fatal_error("Open one project folder at a time");
+    }
+    for (c, file) in files.into_iter().enumerate() {
         // Reset cwd
         let _ = std::env::set_current_dir(&cwd);
         // Open the file
-        let result = ged!(mut &editor).open_or_new(file.to_string());
+        let result = ged!(mut &editor).open_or_new(file.clone());
         handle_file_opening(&editor, result, file);
         // Set read only if applicable
         if cli.flags.read_only {
@@ -163,7 +168,16 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     }
 
     // Create a blank document if none are opened
+    let scratch = ged!(&editor).files.len() == 0;
     ged!(mut &editor).new_if_empty()?;
+    if let Some(folder) = folders.first() {
+        let path = std::path::Path::new(&cwd).join(folder);
+        let mut editor = ged!(mut &editor);
+        if scratch && let Some(doc) = editor.try_doc_mut() {
+            doc.mark_saved();
+        }
+        editor.open_project(&path.to_string_lossy())?;
+    }
 
     // Add in the plugin manager
     handle_lua_error(
@@ -322,10 +336,6 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
 
 /// Handle opening files
 fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
-    // Block any directories from being opened (we'll wait until file tree is implemented)
-    if file_or_dir(name) == "directory" {
-        fatal_error(&format!("'{name}' is not a file"));
-    }
     match result {
         Ok(()) => (),
         Err(OxError::AlreadyOpen { .. }) => {

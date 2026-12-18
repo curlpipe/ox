@@ -3,7 +3,7 @@ use crate::config::FileTree as CfgFT;
 use crate::editor::FileLayout;
 use crate::ui::size;
 use crate::{config, Editor, Feedback, FileTypes, OxError, Result};
-use kaolinite::utils::{file_or_dir, get_absolute_path, get_cwd, get_file_name};
+use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
 use std::path::{Path, PathBuf};
 
 /// How parts of a file tree are stored
@@ -373,22 +373,23 @@ impl FileTree {
 }
 
 impl Editor {
-    /// Open the file tree
+    /// Display the given folder and return its absolute path.
     #[allow(clippy::cast_precision_loss)]
-    pub fn open_file_tree(&mut self) {
+    pub fn open_file_tree(&mut self, folder: &str) -> Result<String> {
+        let tree = FileTree::build(folder)?;
+        let FileTree::Dir { path, .. } = &tree else {
+            return Err(OxError::InvalidPath);
+        };
+        let root = path.clone();
+        self.file_tree_selection = Some(root.clone());
+        self.file_tree = Some(tree);
+        self.render_cache.file_tree_offset = 0;
         if !self.file_tree_is_open() {
             // Calculate display proportions
-            let total_width = size().map(|s| s.w as f64).unwrap_or(1.0);
+            let total_width = size().map_or(1.0, |s| s.w.max(1) as f64);
             let width = config!(self.config, file_tree).width as f64 / total_width;
             // Set up file tree values
             self.old_ptr = self.ptr.clone();
-            self.render_cache.file_tree_offset = 0;
-            if let Some(cwd) = get_cwd() {
-                if let Ok(FileTree::Dir { path, files }) = FileTree::build(&cwd) {
-                    self.file_tree_selection = Some(path.clone());
-                    self.file_tree = Some(FileTree::Dir { path, files });
-                }
-            }
             // Wrap existing file layout in new file layout
             let files = std::mem::take(&mut self.files);
             self.files = FileLayout::Split {
@@ -396,8 +397,9 @@ impl Editor {
                 share: width,
                 children: Box::new([FileLayout::FileTree, files]),
             };
-            self.ptr = vec![0];
         }
+        self.ptr = vec![0];
+        Ok(root)
     }
 
     /// The file tree always wraps the existing tree on the left.
@@ -416,8 +418,8 @@ impl Editor {
     pub fn toggle_file_tree(&mut self) {
         if self.file_tree_is_open() {
             self.close_file_tree();
-        } else {
-            self.open_file_tree();
+        } else if let Err(err) = self.project_root().and_then(|path| self.open_file_tree(&path)) {
+            self.feedback = Feedback::Error(err.to_string());
         }
     }
 
@@ -478,27 +480,14 @@ impl Editor {
 
     /// Open a file from the file tree
     pub fn file_tree_open_file(&mut self) -> Result<()> {
-        // Work out how to behave when opening files
         let move_focus = config!(self.config, file_tree).move_focus_to_file;
-        if let Some(file_name) = &self.file_tree_selection.clone() {
-            // Restore to old pointer to open
-            let ptr_cache = self.ptr.clone();
-            let mut temp = self.old_ptr.clone();
-            temp.insert(0, 1);
-            self.ptr = temp;
-            // Perform open operation
-            let result = self.open(file_name);
-            if result.is_ok() {
-                self.next();
-                self.update_cwd();
-            }
-            // If we don't want to move focus, then move focus back to the file tree
+        if let Some(file_name) = self.file_tree_selection.clone() {
+            let ptr = self.ptr.clone();
+            let result = self.focus_file(&file_name);
             if !move_focus {
-                self.ptr = ptr_cache;
+                self.ptr = ptr;
             }
-            if !matches!(result, Err(OxError::AlreadyOpen { .. })) {
-                result?;
-            }
+            result?;
         }
         Ok(())
     }
@@ -525,7 +514,11 @@ impl Editor {
     /// Expand this tree up to the parent
     pub fn file_tree_open_parent(&mut self) -> Result<()> {
         if let Some(file_tree) = &mut self.file_tree {
-            self.file_tree = Some(file_tree.open_parent()?);
+            let parent = file_tree.open_parent()?;
+            if let FileTree::Dir { path, .. } = &parent {
+                self.project_root = Some(path.clone());
+            }
+            self.file_tree = Some(parent);
         }
         Ok(())
     }
@@ -540,6 +533,7 @@ impl Editor {
                             // Expand if not already expanded
                             node.expand();
                         }
+                        self.project_root = Some(file_name.clone());
                         *file_tree = node.clone();
                     }
                 }

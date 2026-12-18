@@ -141,6 +141,9 @@ event_mapping = {
     ["ctrl_f"] = function()
         editor:search()
     end,
+    ["ctrl_shift_f"] = function()
+        editor:project_search()
+    end,
     ["ctrl_r"] = function()
         editor:replace()
     end,
@@ -304,6 +307,9 @@ event_mapping = {
 
 -- Define user-defined commands
 commands = {
+    ["project_search"] = function()
+        editor:project_search()
+    end,
     ["test"] = function(arguments)
         -- Iterate through each argument and string separate them with commas
         result = ""

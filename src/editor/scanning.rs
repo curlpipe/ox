@@ -1,7 +1,7 @@
 /// Functions for searching and replacing
 use crate::error::{OxError, Result};
 use crate::events::wait_for_event_hog;
-use crate::ui::{key_event, size};
+use crate::ui::{Feedback, key_event, size};
 use crate::{config, display};
 use crossterm::{
     event::{KeyCode as KCode, KeyModifiers as KMod},
@@ -10,10 +10,142 @@ use crossterm::{
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{Loc, Size};
 use mlua::Lua;
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Cursor};
+use std::path::{Path, PathBuf};
 
-use super::Editor;
+use super::{Editor, FileLayout};
+
+struct Hit {
+    path: PathBuf,
+    start: Loc,
+    end: Loc,
+    preview: String,
+}
 
 impl Editor {
+    fn project_matches(&mut self, root: &Path, pattern: &regex::Regex, limit: usize) -> Vec<Hit> {
+        // Don't descend through symlinks or scan generated dependency and VCS trees.
+        const SKIP: &[&str] = &[".git", ".hg", ".svn", "node_modules", "target", ".venv", "__pycache__"];
+        let mut dirs = vec![root.to_owned()];
+        let mut files = BTreeMap::new();
+        while let Some(dir) = dirs.pop() {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if kind.is_file() {
+                    files.insert(entry.path(), None);
+                } else if kind.is_dir() && !SKIP.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                    dirs.push(entry.path());
+                }
+            }
+        }
+
+        // Sorted paths keep results stable. Open buffers override disk contents,
+        // including new named files that haven't been saved yet.
+        self.files.for_each_file_mut(&mut |file| {
+            if let Some(name) = &file.doc.file_name {
+                let path = PathBuf::from(name);
+                if path.starts_with(root) {
+                    files.insert(path, Some(file.doc.file.clone()));
+                }
+            }
+        });
+        let mut hits = Vec::new();
+        for (path, buffer) in files {
+            let reader: Box<dyn BufRead> = if let Some(buffer) = buffer {
+                Box::new(Cursor::new(buffer.to_string()))
+            } else {
+                let Ok(file) = std::fs::File::open(&path) else {
+                    continue;
+                };
+                Box::new(BufReader::new(file))
+            };
+            for (y, line) in reader.lines().enumerate() {
+                let Ok(line) = line else { break };
+                if line.contains('\0') {
+                    break;
+                }
+                // Regex offsets are bytes, document positions count characters.
+                let (mut byte, mut x) = (0, 0);
+                for found in pattern.find_iter(&line) {
+                    x += line[byte..found.start()].chars().count();
+                    byte = found.start();
+                    hits.push(Hit {
+                        path: path.clone(),
+                        start: Loc::at(x, y),
+                        end: Loc::at(x + found.as_str().chars().count(), y),
+                        preview: line.trim().chars().take(100).collect(),
+                    });
+                    if hits.len() == limit {
+                        return hits;
+                    }
+                }
+            }
+        }
+        hits
+    }
+
+    pub fn project_search(&mut self, lua: &Lua) -> Result<()> {
+        const LIMIT: usize = 10_000;
+        if self.try_doc().is_none()
+            && !matches!(self.files.get_raw(&self.ptr), Some(FileLayout::FileTree))
+        {
+            return Ok(());
+        }
+        let root = PathBuf::from(self.project_root()?);
+        let query = self.prompt("Search project")?;
+        if query.is_empty() {
+            return Ok(());
+        }
+        let pattern = regex::Regex::new(&query).map_err(std::io::Error::other)?;
+        let mut hits = self.project_matches(&root, &pattern, LIMIT + 1);
+        if hits.is_empty() {
+            self.feedback = Feedback::Info("No matches in project".into());
+            return Ok(());
+        }
+        let total = if hits.len() > LIMIT {
+            hits.truncate(LIMIT);
+            format!("{LIMIT}+")
+        } else {
+            hits.len().to_string()
+        };
+        let mut index = 0;
+        loop {
+            let hit: &Hit = &hits[index];
+            let name = hit.path.strip_prefix(&root).unwrap_or(&hit.path);
+            let label = format!(
+                "[{}/{total}] {}:{}:{}  {}",
+                index + 1,
+                name.display(),
+                hit.start.y + 1,
+                hit.start.x + 1,
+                hit.preview
+            );
+            self.feedback = Feedback::Info(label.replace(char::is_control, " "));
+            self.needs_rerender = true;
+            self.render(lua)?;
+            match key_event(&wait_for_event_hog(self), &mut self.macro_man) {
+                Some((_, KCode::Esc)) => return Err(OxError::Cancelled),
+                Some((_, KCode::Up | KCode::Left)) => index = (index + hits.len() - 1) % hits.len(),
+                Some((_, KCode::Down | KCode::Right)) => index = (index + 1) % hits.len(),
+                Some((_, KCode::Enter)) => {
+                    self.focus_file(&hit.path.to_string_lossy())?;
+                    if let Some(doc) = self.try_doc_mut() {
+                        doc.move_to(&hit.end);
+                        doc.select_to(&hit.start);
+                    }
+                    return Ok(());
+                }
+                _ => (),
+            }
+        }
+    }
+
     /// Use search feature
     pub fn search(&mut self, lua: &Lua) -> Result<()> {
         // Block any non-documents from activating search
