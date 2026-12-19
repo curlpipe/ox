@@ -8,28 +8,31 @@ Enter confirms the destination. Esc restores the previous view.
 
 Example .oxrc settings (defaults are listed below)
 
-    file_tree.side = "right"       -- left/right use columns, up/down use rows
-    file_tree.size = "25%"         -- or 30 for a fixed size
-    file_tree.show_hidden = false  -- hide dotfiles and their folders
-    file_tree.open_on_project = false  -- only open with the toggle key
-    file_tree.move_focus_to_file = false
-    file_tree.theme.bg = "#172332"
-    file_tree.theme.selection_bg = "#204080"
-    file_tree.keys.new = "a"
     load_plugin("file_tree.lua")
+    file_tree = {
+        side = "right",       -- left/right use columns, up/down use rows
+        size = "25%",         -- or 30 for a fixed size
+        show_hidden = false,
+        open_on_project = false, -- only open with the toggle key
+        move_focus_to_file = false,
+        theme = { bg = "#172332", selection_bg = "#204080" },
+        keys = { new = "a" },
+    }
 
 Use fg, bg, selection_fg and selection_bg for rows. With language_icons
 enabled, override individual icon colours by name, e.g. file_tree.theme.red.
 Ox 0.8.0's colors.file_tree_* names refer to the same theme entries.
 ]]--
 
--- User options override these defaults. Keep width as a legacy alias for size.
-local tree = setmetatable(file_tree, {__index = {
-    side = "left", size = file_tree.width or 30, indent = 2,
+-- load_plugin queues this script until the configuration has finished.
+local options = file_tree or {}
+file_tree = setmetatable(options, {__index = {
+    side = "left", size = options.width or 30, indent = 2,
     min_width = 1, min_height = 1, open_on_project = true,
     show_hidden = true, hidden_first = true, folders_first = true,
     move_focus_to_file = true, icons = false, language_icons = true,
 }})
+local tree = file_tree
 local keys = setmetatable(tree.keys or {}, {__index = {
     toggle = "ctrl_space", new = "n", copy = "c", move = "m", delete = "d",
     open = "enter", change_root = "ctrl_enter",

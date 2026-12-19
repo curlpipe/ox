@@ -24,7 +24,8 @@ impl Fonts {
             !line.starts_with("--")
                 && (line.contains("{icon}")
                     || line.split_once('=').is_some_and(|(key, value)| {
-                        key.trim() == "file_tree.icons" && value.trim_start().starts_with("true")
+                        matches!(key.trim(), "icons" | "file_tree.icons")
+                            && value.trim_start().starts_with("true")
                     }))
         });
         if icons {

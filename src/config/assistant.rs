@@ -301,8 +301,14 @@ fn configure(ui: &Setup, path: &str, existing: Option<&str>) -> Result<Outcome> 
                 let mut lines = vec![format!(
                     "-- Configuration generated for Ox {VERSION} by the configuration assistant\n"
                 )];
-                if theme.index != 0 {
-                    lines.push(THEMES[theme.index].1.to_owned() + "\n");
+                // Keep the theme's tree colours with the plugin that uses them.
+                let mut tree_theme = String::new();
+                for line in THEMES[theme.index].1.lines() {
+                    if let Some(colour) = line.strip_prefix("file_tree.theme.") {
+                        tree_theme.push_str(&format!("        {colour},\n"));
+                    } else {
+                        lines.push(format!("{line}\n"));
+                    }
                 }
                 // Omitted groups inherit Ox's defaults, even after going Back.
                 if edit_indent {
@@ -323,27 +329,32 @@ fn configure(ui: &Setup, path: &str, existing: Option<&str>) -> Result<Outcome> 
                         format!("document.wrap_cursor = {}\n", wrap.yes()),
                     ]);
                 }
-                if layout && file_tree {
-                    let size = sidebar_width.value();
-                    let size = if size.ends_with('%') { format!("{size:?}") } else { size.to_owned() };
-                    lines.extend([
-                        format!("file_tree.side = {:?}\n", tree_side.value()),
-                        format!("file_tree.size = {size}\n"),
-                        format!("file_tree.show_hidden = {}\n", hidden.yes()),
-                        format!("file_tree.move_focus_to_file = {}\n", focus.yes()),
-                    ]);
-                }
                 lines.push(format!("\nterminal.mouse_enabled = {}\n", !pointer || mouse.yes()));
                 if pointer && scrolling {
                     lines.push(format!("terminal.scroll_amount = {}\n", scroll.value()));
                 }
-                if file_tree {
-                    lines.push(format!("file_tree.icons = {tree_icons}\n"));
-                    if edit_icons && tree_icons {
-                        lines.push(format!("file_tree.language_icons = {}\n", languages.yes()));
-                    }
-                }
                 append_plugins(&mut lines, &selected, use_icons);
+                if file_tree {
+                    lines.push("\nfile_tree = {\n".to_owned());
+                    if layout {
+                        let size = sidebar_width.value();
+                        let size = if size.ends_with('%') { format!("{size:?}") } else { size.to_owned() };
+                        lines.extend([
+                            format!("    side = {:?},\n", tree_side.value()),
+                            format!("    size = {size},\n"),
+                            format!("    show_hidden = {},\n", hidden.yes()),
+                            format!("    move_focus_to_file = {},\n", focus.yes()),
+                        ]);
+                    }
+                    lines.push(format!("    icons = {tree_icons},\n"));
+                    if edit_icons && tree_icons {
+                        lines.push(format!("    language_icons = {},\n", languages.yes()));
+                    }
+                    if !tree_theme.is_empty() {
+                        lines.push(format!("    theme = {{\n{tree_theme}    }},\n"));
+                    }
+                    lines.push("}\n".to_owned());
+                }
                 let data = lines.concat();
                 if let Err(err) = save(path, existing, &data, &selected) {
                     ui.warn(format!("Could not save: {err}"));

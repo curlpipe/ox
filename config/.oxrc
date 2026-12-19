@@ -565,3 +565,7 @@ load_plugin("pairs.lua")
 load_plugin("autoindent.lua")
 load_plugin("quickcomment.lua")
 load_plugin("file_tree.lua")
+file_tree = {
+    theme = {},
+    keys = {},
+}
