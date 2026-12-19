@@ -5,22 +5,19 @@ use mlua::prelude::*;
 use std::fmt::{Display, Error, Formatter};
 use std::sync::{Arc, Mutex};
 
-mod assistant;
+pub mod assistant;
 mod colors;
 mod editor;
-mod filetree;
 mod highlighting;
 mod interface;
 mod keys;
 mod runner;
 mod tasks;
 
-pub use assistant::Assistant;
 pub use colors::{Color, Colors};
-pub use filetree::FileTree;
 pub use highlighting::SyntaxHighlighting;
 pub use interface::{GreetingMessage, HelpMessage, LineNumbers, StatusLine, TabLine, Terminal};
-pub use keys::{get_listeners, key_to_string, run_key, run_key_before};
+pub use keys::{get_listeners, key_to_string, project_opened, run_key, run_key_before};
 pub use tasks::TaskManager;
 
 /// Issue a warning to the user
@@ -29,12 +26,19 @@ fn issue_warning(msg: &str) {
 }
 
 /// This contains the default configuration lua file
-const DEFAULT_CONFIG: &str = include_str!("../../config/.oxrc");
+pub const DEFAULT_CONFIG: &str = include_str!("../../config/.oxrc");
 
 /// Default plug-in code to use
 const PAIRS: &str = include_str!("../../plugins/pairs.lua");
 const AUTOINDENT: &str = include_str!("../../plugins/autoindent.lua");
 const QUICKCOMMENT: &str = include_str!("../../plugins/quickcomment.lua");
+const FILE_TREE: &str = include_str!("../../plugins/file_tree.lua");
+pub const BUILTINS: [(&str, &str); 4] = [
+    ("file_tree.lua", FILE_TREE),
+    ("autoindent.lua", AUTOINDENT),
+    ("quickcomment.lua", QUICKCOMMENT),
+    ("pairs.lua", PAIRS),
+];
 
 /// This contains the code for setting up plug-in infrastructure
 pub const PLUGIN_BOOTSTRAP: &str = include_str!("../plugin/bootstrap.lua");
@@ -85,9 +89,6 @@ macro_rules! config {
             .borrow::<$crate::config::HelpMessage>()
             .unwrap()
     };
-    ($cfg:expr, file_tree) => {
-        $cfg.file_tree.borrow::<$crate::config::FileTree>().unwrap()
-    };
     ($cfg:expr, terminal) => {
         $cfg.terminal.borrow::<$crate::config::Terminal>().unwrap()
     };
@@ -103,14 +104,25 @@ pub struct Config {
     pub tab_line: LuaAnyUserData,
     pub greeting_message: LuaAnyUserData,
     pub help_message: LuaAnyUserData,
-    pub file_tree: LuaAnyUserData,
     pub terminal: LuaAnyUserData,
     pub document: LuaAnyUserData,
     pub task_manager: Arc<Mutex<TaskManager>>,
 }
 
-/// Install the process bridge used by the Lua shell
-fn register_process_output(lua: &Lua) -> LuaResult<()> {
+/// Background downloads and diagnostics use the same bounded HTTP client.
+pub fn setup_worker(lua: &Lua) -> LuaResult<()> {
+    register_plugin_helpers(lua)?;
+    lua.globals().set("editor", lua.create_userdata(editor::Worker)?)?;
+    lua.load(PLUGIN_BOOTSTRAP).exec()?;
+    lua.load(PLUGIN_NETWORKING).exec()?;
+    lua.globals().get::<LuaTable>("http")?.set("bounded", true)
+}
+
+/// Share the same plugin registry and shell bridge with the editor and workers.
+fn register_plugin_helpers(lua: &Lua) -> LuaResult<()> {
+    lua.globals().set("is_builtin_plugin", lua.create_function(|_, path: String| {
+        Ok(BUILTINS.iter().any(|(name, _)| std::path::Path::new(&path).ends_with(name)))
+    })?)?;
     lua.globals().set(
         "process_output",
         lua.create_function(|_, (program, args): (String, Option<Vec<String>>)| {
@@ -151,16 +163,19 @@ impl Config {
         let colors = lua.create_userdata(Colors::default())?;
         let status_line = lua.create_userdata(StatusLine::default())?;
         let tab_line = lua.create_userdata(TabLine::default())?;
-        let file_tree = lua.create_userdata(FileTree::default())?;
         let terminal = lua.create_userdata(Terminal::default())?;
         let document = lua.create_userdata(Document::default())?;
 
         // Set up the task manager
         let task_manager = Arc::new(Mutex::new(TaskManager::default()));
-        let task_manager_clone = Arc::clone(&task_manager);
-        std::thread::spawn(move || loop {
-            task_manager_clone.lock().unwrap().cycle();
-            std::thread::sleep(std::time::Duration::from_secs(1));
+        // Short-lived sessions (including setup) should release their timer thread.
+        let timer = Arc::downgrade(&task_manager);
+        std::thread::spawn(move || {
+            while let Some(manager) = timer.upgrade() {
+                manager.lock().unwrap().cycle();
+                drop(manager);
+                std::thread::sleep(std::time::Duration::from_secs(1));
+            }
         });
 
         // Push in configuration globals
@@ -171,15 +186,15 @@ impl Config {
         globals.set("help_message", help_message.clone())?;
         globals.set("status_line", status_line.clone())?;
         globals.set("tab_line", tab_line.clone())?;
-        globals.set("file_tree", file_tree.clone())?;
         globals.set("colors", colors.clone())?;
         globals.set("terminal", terminal.clone())?;
         globals.set("document", document.clone())?;
+        // Legacy global. New plugins should read editor.cwd.
         globals.set(
             "get_cwd",
             lua.create_function(|_, ()| Ok(kaolinite::utils::get_cwd()))?,
         )?;
-        register_process_output(lua)?;
+        register_plugin_helpers(lua)?;
 
         // Define task list
         let task_manager_clone = Arc::clone(&task_manager);
@@ -223,7 +238,6 @@ impl Config {
             tab_line,
             greeting_message,
             help_message,
-            file_tree,
             terminal,
             document,
             task_manager,
@@ -250,15 +264,12 @@ impl Config {
         }
 
         // Use the embedded copy only when the plugin is requested and no local copy was found.
-        let builtins = [
-            ("autoindent.lua", AUTOINDENT),
-            ("quickcomment.lua", QUICKCOMMENT),
-            ("pairs.lua", PAIRS),
-        ];
         globals.set("global_event_mapping", lua.create_table()?)?;
         let run_plugin = globals.get::<LuaFunction>("run_plugin")?;
-        for (name, code) in builtins {
-            if Self::load_bi(name, user_provided_config, lua) {
+        let requested = globals.get::<LuaTable>("builtins")?
+            .sequence_values::<String>().collect::<mlua::Result<Vec<_>>>()?;
+        for (name, code) in BUILTINS {
+            if requested.iter().any(|path| std::path::Path::new(path).ends_with(name)) {
                 run_plugin.call::<()>(lua.load(code).into_function()?)?;
             }
         }
@@ -278,24 +289,6 @@ impl Config {
         std::fs::read_to_string(path.as_ref()).ok()
     }
 
-    /// Decide whether to load a built-in plugin
-    pub fn load_bi(name: &str, user_provided_config: bool, lua: &Lua) -> bool {
-        // Load our builtins
-        let builtins = lua.globals().get::<LuaTable>("builtins").unwrap();
-        // Check if we should load them
-        if user_provided_config {
-            // Find the plugins the user wants to load but doesn't have
-            // If the plugin isn't available, we want to use the built-in one
-            builtins.sequence_values()
-                .filter_map(std::result::Result::ok)
-                .find(|path: &String| path.ends_with(name))
-                .is_some_and(|path| !std::path::Path::new(&path).exists())
-        } else {
-            // User hasn't provided configuration file, check for local copy
-            !builtins.sequence_values().filter_map(std::result::Result::ok)
-                .any(|p: String| p.ends_with(name))
-        }
-    }
 }
 
 #[derive(Debug, PartialEq)]

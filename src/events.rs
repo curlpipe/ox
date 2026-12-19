@@ -12,6 +12,7 @@ pub enum EditorInput {
 }
 
 pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
+    crate::splits::notify_resize(editor);
     // Render if necessary
     {
         let mut editor = ged!(mut &editor);
@@ -34,6 +35,20 @@ pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
         }
     };
 
+    if !crate::splits::route(editor, &event) {
+        process_document_event(editor, &event, lua)?;
+    }
+    // Both document and widget callbacks can queue editor commands.
+    let command = ged!(editor).command.clone();
+    if let Some(command) = command {
+        run_editor_command(editor, &command, lua);
+        ged!(mut editor).command = None;
+    }
+    ged!(mut editor).macro_man.event_start = None;
+    Ok(())
+}
+
+fn process_document_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Update macro state
     {
         let mut editor = ged!(mut &editor);
@@ -43,31 +58,21 @@ pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
         macros.register(event.clone());
     }
     // Handle the event
-    handle_event(editor, &event, lua)?;
+    handle_event(editor, event, lua)?;
 
     // Deal with multiple cursors if present
-    if allowed_by_multi_cursor(&event)
+    if allowed_by_multi_cursor(event)
         && ged!(&editor).active
         && ged!(&editor)
             .try_doc()
             .is_some_and(|doc| !doc.secondary_cursors.is_empty())
     {
-        handle_multiple_cursors(editor, &event, lua)?;
+        handle_multiple_cursors(editor, event, lua)?;
     }
 
     // Update syntax highlighter
     ged!(mut &editor).update_highlighter();
 
-    // Check if there is a command to run
-    let command = ged!(&editor).command.clone();
-    if let Some(command) = command {
-        run_editor_command(editor, &command, lua);
-    }
-
-    // Reset macro state
-    let mut editor = ged!(mut &editor);
-    editor.command = None;
-    editor.macro_man.event_start = None;
     Ok(())
 }
 
@@ -147,21 +152,10 @@ fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<EditorInput> {
 /// Wait for event, but without the task manager (and it hogs editor)
 pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
     loop {
-        // Attempt to get an event
-        let Some(EditorInput::Terminal(event)) = get_event(editor) else {
-            // No event available, back to the beginning
-            continue;
-        };
-
-        // Block certain events from passing through
-        if !matches!(
-            event,
-            CEvent::Key(KeyEvent {
-                kind: KeyEventKind::Release,
-                ..
-            })
-        ) {
-            return event;
+        match get_event(editor) {
+            Some(EditorInput::Terminal(CEvent::Key(KeyEvent { kind: KeyEventKind::Release, .. }))) => (),
+            Some(EditorInput::Terminal(event)) => return event,
+            _ => (),
         }
     }
 }

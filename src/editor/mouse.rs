@@ -15,8 +15,6 @@ enum MouseLocation {
     File(Vec<usize>, Loc),
     /// Where the mouse has clicked on a tab
     Tabs(Vec<usize>, usize),
-    /// Where the mouse has clicked in the file tree
-    FileTree(usize),
     /// Where the mouse has clicked in the terminal
     Terminal(Vec<usize>),
     /// Mouse has clicked nothing of importance
@@ -59,23 +57,25 @@ impl Editor {
             .render_cache
             .span
             .iter()
-            .find(|(_, rows, cols)| rows.contains(&row) && cols.contains(&col));
-        if let Some((idx, rows, cols)) = at_idx {
+            .find(|(_, area)| area.contains(col as i64, row as i64));
+        if let Some((idx, area)) = at_idx {
+            let area = *area;
             let idx = idx.clone();
             // Calculate the current dent in this split
-            match self.files.get_raw(idx.clone()) {
-                Some(FileLayout::Atom(_, doc_idx)) => {
-                    let dent = self.dent_for(&idx, *doc_idx);
+            match self.files.get_raw(&idx) {
+                Some(FileLayout::Atom(tabs, doc_idx)) => {
+                    let Some(file) = tabs.get(*doc_idx) else { return MouseLocation::Out };
+                    let dent = config!(self.config, line_numbers).gutter(file.doc.len_lines());
                     // Split that user clicked in located - adjust event location
                     let clicked = Loc {
-                        x: col.saturating_sub(cols.start),
-                        y: row.saturating_sub(rows.start),
+                        x: col - area.left(),
+                        y: row - area.y as usize,
                     };
                     // Work out where the user clicked
                     if clicked.y == 0 && tab_enabled {
                         // Clicked on tab line
                         let (tabs, _, offset) =
-                            self.get_tab_parts(&idx, lua, cols.end.saturating_sub(cols.start));
+                            self.get_tab_parts(&idx, lua, area.w as usize);
                         // Try to work out which tab we clicked on
                         let separator_width = usize::from(config!(self.config, tab_line).separators);
                         let tab_width = config!(self.config, document).tab_width;
@@ -90,28 +90,16 @@ impl Editor {
                         }
                         // Did not click on a tab
                         MouseLocation::Out
-                    } else if clicked.y == rows.end.saturating_sub(1) {
-                        // Clicked on status line
+                    } else if clicked.y + 1 == area.h as usize || clicked.x < dent {
                         MouseLocation::Out
-                    } else if clicked.x < dent {
-                        // Clicked on line numbers
-                        MouseLocation::Out
-                    } else if let Some((fcs, ptr)) = self.files.get_atom(idx.clone()) {
-                        // Clicked on document
-                        let offset = fcs[ptr].doc.offset;
-                        MouseLocation::File(
-                            idx.clone(),
-                            Loc {
-                                x: clicked.x.saturating_sub(dent) + offset.x,
-                                y: clicked.y.saturating_sub(tab) + offset.y,
-                            },
-                        )
                     } else {
-                        // We can't seem to get the atom for some reason, just default to Out
-                        MouseLocation::Out
+                        let offset = file.doc.offset;
+                        MouseLocation::File(idx, Loc {
+                            x: clicked.x - dent + offset.x,
+                            y: clicked.y.saturating_sub(tab) + offset.y,
+                        })
                     }
                 }
-                Some(FileLayout::FileTree) => MouseLocation::FileTree(row + self.render_cache.file_tree_offset),
                 Some(FileLayout::Terminal(_)) => MouseLocation::Terminal(idx),
                 _ => MouseLocation::Out,
             }
@@ -128,22 +116,20 @@ impl Editor {
                 // Single click
                 MouseEventKind::Down(MouseButton::Left) => {
                     let location = self.find_mouse_location(lua, event);
-                    let clicked_in_ft = matches!(location, MouseLocation::FileTree(_));
                     // Determine if there has been a click within 500ms
                     if let Some((time, last_event)) = self.last_click {
                         let now = Instant::now();
                         let short_period = now.duration_since(time) <= Duration::from_millis(500);
                         let same_location =
                             last_event.column == event.column && last_event.row == event.row;
-                        // If the user quickly clicked twice in the same location (outside the file tree)
-                        if short_period && same_location && !clicked_in_ft {
+                        // If the user quickly clicked twice in the same location
+                        if short_period && same_location {
                             self.handle_double_click(lua, event);
                             return Ok(());
                         }
                     }
                     match location {
                         MouseLocation::File(idx, mut loc) => {
-                            self.cache_old_ptr(&idx);
                             self.ptr.clone_from(&idx);
                             self.update_cwd();
                             if let Some(doc) = self.try_doc_mut() {
@@ -155,24 +141,11 @@ impl Editor {
                         }
                         MouseLocation::Tabs(idx, i) => {
                             self.files.move_to(idx.clone(), i);
-                            self.cache_old_ptr(&idx);
                             self.ptr.clone_from(&idx);
                             self.update_cwd();
                         }
-                        MouseLocation::FileTree(y) => {
-                            // Handle the click
-                            if let Some(ft) = &self.file_tree {
-                                // Move selection to where we clicked
-                                if let Some(item) = ft.flatten().get(y) {
-                                    self.file_tree_selection = Some(item.to_string());
-                                    // Toggle the node
-                                    self.file_tree_open_node()?;
-                                }
-                            }
-                        }
                         MouseLocation::Terminal(idx) => {
                             // Move focus to the index
-                            self.cache_old_ptr(&idx);
                             self.ptr.clone_from(&idx);
                         }
                         MouseLocation::Out => (),
@@ -181,7 +154,6 @@ impl Editor {
                 MouseEventKind::Down(MouseButton::Right) => {
                     // Select the current line
                     if let MouseLocation::File(idx, loc) = self.find_mouse_location(lua, event) {
-                        self.cache_old_ptr(&idx);
                         self.ptr.clone_from(&idx);
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
@@ -215,7 +187,6 @@ impl Editor {
                     match self.find_mouse_location(lua, event) {
                         MouseLocation::File(idx, mut loc) => {
                             if self.try_doc().is_some() {
-                                self.cache_old_ptr(&idx);
                                 self.ptr.clone_from(&idx);
                                 self.update_cwd();
                                 let doc = self.try_doc().unwrap();
@@ -243,7 +214,6 @@ impl Editor {
                         }
                         MouseLocation::Tabs(_, _)
                         | MouseLocation::Out
-                        | MouseLocation::FileTree(_)
                         | MouseLocation::Terminal(_) => (),
                     }
                 }
@@ -251,7 +221,6 @@ impl Editor {
                     match self.find_mouse_location(lua, event) {
                         MouseLocation::File(idx, mut loc) => {
                             if self.try_doc().is_some() {
-                                self.cache_old_ptr(&idx);
                                 self.ptr.clone_from(&idx);
                                 self.update_cwd();
                                 let doc = self.try_doc_mut().unwrap();
@@ -278,7 +247,6 @@ impl Editor {
                         }
                         MouseLocation::Tabs(_, _)
                         | MouseLocation::Out
-                        | MouseLocation::FileTree(_)
                         | MouseLocation::Terminal(_) => (),
                     }
                 }
@@ -286,7 +254,6 @@ impl Editor {
                 MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                     let scroll_amount = config!(self.config, terminal).scroll_amount;
                     if let MouseLocation::File(idx, _) = self.find_mouse_location(lua, event) {
-                        self.cache_old_ptr(&idx);
                         self.ptr.clone_from(&idx);
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
@@ -316,7 +283,6 @@ impl Editor {
             KeyModifiers::CONTROL => {
                 if let MouseEventKind::Down(MouseButton::Left) = event.kind {
                     if let MouseLocation::File(idx, mut loc) = self.find_mouse_location(lua, event) {
-                        self.cache_old_ptr(&idx);
                         self.ptr.clone_from(&idx);
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
@@ -336,7 +302,6 @@ impl Editor {
     pub fn handle_double_click(&mut self, lua: &Lua, event: MouseEvent) {
         // Select the current word
         if let MouseLocation::File(idx, loc) = self.find_mouse_location(lua, event) {
-            self.cache_old_ptr(&idx);
             self.ptr.clone_from(&idx);
             self.update_cwd();
             if let Some(doc) = self.try_doc_mut() {
@@ -347,14 +312,6 @@ impl Editor {
                 cursor.x = doc.character_idx(&cursor);
                 self.alt_click_state = Some((selection, cursor));
             }
-        }
-    }
-
-    /// Cache the old ptr
-    pub fn cache_old_ptr(&mut self, idx: &Vec<usize>) {
-        self.old_ptr.clone_from(idx);
-        if self.file_tree_is_open() && !self.old_ptr.is_empty() {
-            self.old_ptr.remove(0);
         }
     }
 }

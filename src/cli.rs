@@ -10,11 +10,12 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HELP: &str = "\
 Ox: A lightweight and flexible text editor
 
-USAGE: ox [options] [files]
+USAGE: ox [options] [folder] [files]
 
 OPTIONS:
   --help, -h                   : Show this help message
   --version, -v                : Show the version number
+  --diagnose                   : Diagnose common problems
   --config [path], -c [path]   : Specify the configuration file
   --readonly, -r               : Prevent opened files from writing
   --filetype [name], -f [name] : Set the file type of files opened
@@ -23,6 +24,7 @@ OPTIONS:
 
 EXAMPLES:
   ox
+  ox ./my-project
   ox test.txt
   ox test.txt test2.txt
   ox /home/user/docs/test.txt
@@ -48,6 +50,7 @@ pub fn get_stdin(explicit: bool) -> io::Result<Option<String>> {
 pub struct CommandLineInterfaceFlags {
     pub help: bool,
     pub version: bool,
+    pub diagnose: bool,
     pub read_only: bool,
     pub stdin: bool,
     pub config_assist: bool,
@@ -75,6 +78,7 @@ impl CommandLineInterface {
             flags: CommandLineInterfaceFlags {
                 help: j.contains(["-h", "--help"]),
                 version: j.contains(["-v", "--version"]),
+                diagnose: j.contains("--diagnose"),
                 read_only: j.contains(["-r", "--readonly"]),
                 stdin: j.contains("--stdin"),
                 config_assist: j.contains("--config-assist"),
@@ -94,6 +98,9 @@ impl CommandLineInterface {
             std::process::exit(0);
         } else if self.flags.version {
             println!("{VERSION}");
+            std::process::exit(0);
+        } else if self.flags.diagnose {
+            crate::diagnose::run(&self.config_path);
             std::process::exit(0);
         }
     }

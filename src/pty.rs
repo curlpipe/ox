@@ -153,12 +153,11 @@ impl Pty {
     pub fn catch_up(&mut self) -> Result<bool> {
         let stream = self.process.get_raw_handle()?;
         let raw_fd = stream.as_raw_fd();
-        let flags = fcntl(raw_fd, FcntlArg::F_GETFL).unwrap();
+        let flags = fcntl(&stream, FcntlArg::F_GETFL)?;
         fcntl(
-            raw_fd,
+            &stream,
             FcntlArg::F_SETFL(OFlag::from_bits_truncate(flags) | OFlag::O_NONBLOCK),
-        )
-        .unwrap();
+        )?;
         let mut source = SourceFd(&raw_fd);
         // Set up mio Poll and register the raw_fd
         let mut poll = Poll::new()?;

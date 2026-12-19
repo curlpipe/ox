@@ -79,7 +79,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 error_set! {
     /// Error enum for handling all possible errors
-    Error = {
+    Error := {
         #[display("I/O error: {0}")]
         Io(std::io::Error),
         #[display("Rope error: {0}")]
@@ -89,7 +89,7 @@ error_set! {
         ReadOnlyFile,
         #[display("File changed on disk. Use Save As to preserve your edits.")]
         ChangedOnDisk
-    };
+    }
 }
 
 /// For managing events for purposes of undo and redo

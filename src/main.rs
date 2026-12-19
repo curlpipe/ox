@@ -3,26 +3,27 @@
 mod cli;
 mod config;
 mod console_input;
+mod diagnose;
 mod editor;
 mod error;
 mod events;
+mod splits;
 #[cfg(not(target_os = "windows"))]
 mod pty;
 mod ui;
 
 use cli::CommandLineInterface;
 use config::{
-    get_listeners, key_to_string, run_key, run_key_before, Assistant, Config, PLUGIN_BOOTSTRAP,
+    get_listeners, key_to_string, run_key, run_key_before, Config, PLUGIN_BOOTSTRAP,
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
-use editor::{Editor, FileTypes};
+use editor::Editor;
 use error::{OxError, Result};
 use events::process_input;
 use kaolinite::event::Error as KError;
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
-use kaolinite::Loc;
 use mlua::Error::{RuntimeError, SyntaxError};
 use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
@@ -57,8 +58,13 @@ fn main() {
     let mut user_config = Config::get_user_provided_config(&cli.config_path);
     let no_config = user_config.is_none();
     if (no_config && stdin.is_none()) || cli.flags.config_assist {
-        if let Err(err) = Assistant::run(no_config) {
-            panic!("{err:?}");
+        match config::assistant::run(&cli.config_path, user_config.as_deref()) {
+            Ok(config::assistant::Outcome::Exit) => return,
+            Ok(config::assistant::Outcome::StartEditor) => (),
+            Err(err) => {
+                eprintln!("Ox setup failed: {err}");
+                std::process::exit(1);
+            }
         }
         user_config = Config::get_user_provided_config(&cli.config_path);
     }
@@ -75,23 +81,10 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     // Create lua interpreter
     let lua = Lua::new();
 
-    // Create editor
-    let editor = match Editor::new(&lua) {
-        Ok(editor) => editor,
-        Err(error) => panic!("Editor failed to start: {error:?}"),
-    };
-
-    // Push editor into lua
-    let editor = lua.create_userdata(editor)?;
+    let editor = lua.create_userdata(Editor::new(&lua)?)?;
     lua.globals().set("editor", editor.clone())?;
-
     lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    // Inject the networking library for plug-ins to use
-    handle_lua_error(
-        "",
-        lua.load(PLUGIN_NETWORKING).exec(),
-        &mut ged!(mut &editor).feedback,
-    );
+    handle_lua_error("", lua.load(PLUGIN_NETWORKING).exec(), &mut ged!(mut &editor).feedback);
 
     // Load config and initialise
     let result =
@@ -110,7 +103,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     );
 
     // Ensure focus is on the initial atom
-    let init_atom = ged!(&editor).files.empty_atoms(vec![]);
+    let init_atom = ged!(&editor).files.empty_atom();
     if let Some(init_atom) = init_atom {
         ged!(mut &editor).ptr = init_atom;
     }
@@ -119,11 +112,16 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
-    for (c, file) in cli.to_open.iter().enumerate() {
+    let (folders, files): (Vec<_>, Vec<_>) = cli.to_open.iter()
+        .partition(|path| file_or_dir(path) == "directory");
+    if folders.len() > 1 {
+        fatal_error("Open one project folder at a time");
+    }
+    for (c, file) in files.into_iter().enumerate() {
         // Reset cwd
         let _ = std::env::set_current_dir(&cwd);
         // Open the file
-        let result = ged!(mut &editor).open_or_new(file.to_string());
+        let result = ged!(mut &editor).open_or_new(file.clone());
         handle_file_opening(&editor, result, file);
         // Set read only if applicable
         if cli.flags.read_only {
@@ -170,7 +168,19 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     }
 
     // Create a blank document if none are opened
+    let scratch = ged!(&editor).files.len() == 0;
     ged!(mut &editor).new_if_empty()?;
+    if let Some(folder) = folders.first() {
+        let path = std::path::Path::new(&cwd).join(folder);
+        let mut holder = ged!(mut &editor);
+        if scratch && let Some(doc) = holder.try_doc_mut() {
+            doc.mark_saved();
+        }
+        holder.open_project(&path.to_string_lossy())?;
+        drop(holder);
+        let result = config::project_opened(&lua);
+        handle_lua_error("project_open", result, &mut ged!(mut &editor).feedback);
+    }
 
     // Add in the plugin manager
     handle_lua_error(
@@ -329,10 +339,6 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
 
 /// Handle opening files
 fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
-    // Block any directories from being opened (we'll wait until file tree is implemented)
-    if file_or_dir(name) == "directory" {
-        fatal_error(&format!("'{name}' is not a file"));
-    }
     match result {
         Ok(()) => (),
         Err(OxError::AlreadyOpen { .. }) => {

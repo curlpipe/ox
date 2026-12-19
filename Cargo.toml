@@ -6,7 +6,7 @@ members = [
 
 [package]
 name = "ox"
-version = "0.8.0"
+version = "0.8.1"
 edition = "2024"
 authors = ["curlpipe <11898833+curlpipe@users.noreply.github.com>"]
 description = "A simple but flexible text editor."
@@ -31,23 +31,25 @@ assets = [
 #codegen-units = 1
 
 [dependencies]
+unicode-width = "0.2"
+unicode-segmentation = "1"
 alinio = "0.2.1"
-base64 = "0.22.1"
-crossterm = "0.28.1"
+base64 = "0.23.1"
+crossterm = "0.29.0"
 jargon-args = "0.2.7"
 kaolinite = { path = "./kaolinite" }
-mlua = { version = "0.10", features = ["lua54", "vendored"] }
-error_set = "0.7"
-shellexpand = "3.1.0"
-synoptic = "3.0.1"
-regex = "1.11.1"
+mlua = { version = "0.12", features = ["lua54", "vendored"] }
+error_set = "0.9"
+shellexpand = "3.1.2"
+synoptic = "3.0.2"
+regex = "1.13.2"
 
 [target.'cfg(windows)'.dependencies]
 crossterm_winapi = "0.9.1"
-windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
+windows-sys = { version = "0.101", features = ["Win32_System_Console"] }
 
 # Non-windows dependencies (for terminal)
 [target.'cfg(not(target_os = "windows"))'.dependencies]
-ptyprocess = "0.4.1"
-mio = { version = "1.0.3", features = ["os-ext"] }
-nix = { version = "0.29.0", features = ["fs"] }
+ptyprocess = "0.5.0"
+mio = { version = "1.2.6", features = ["os-ext"] }
+nix = { version = "0.32.0", features = ["fs"] }

@@ -1,4 +1,3 @@
-use crate::error::OxError;
 /// For dealing with keys in the configuration file
 use crossterm::event::{KeyCode as KCode, KeyModifiers as KMod, MediaKeyCode, ModifierKeyCode};
 use mlua::prelude::*;
@@ -42,16 +41,20 @@ pub fn run_key_before(mut key: &str) -> String {
 }
 
 /// This contains code for getting event listeners
-pub fn get_listeners(name: &str, lua: &Lua) -> Result<Vec<LuaFunction>, OxError> {
-    let mut result = vec![];
-    let listeners: LuaTable = lua
-        .load(format!("(global_event_mapping[\"{name}\"] or {{}})"))
-        .eval()?;
-    for listener in listeners.pairs::<usize, LuaFunction>() {
-        let (_, lua_func) = listener?;
-        result.push(lua_func);
+pub fn get_listeners(name: &str, lua: &Lua) -> LuaResult<Vec<LuaFunction>> {
+    let mapping: LuaTable = lua.globals().get("global_event_mapping")?;
+    match mapping.get::<Option<LuaTable>>(name)? {
+        Some(listeners) => listeners.sequence_values().collect(),
+        None => Ok(Vec::new()),
     }
-    Ok(result)
+}
+
+/// A directory opened from the CLI or the file prompt is a plugin event.
+pub fn project_opened(lua: &Lua) -> LuaResult<()> {
+    for listener in get_listeners("project_open", lua)? {
+        listener.call::<()>(())?;
+    }
+    Ok(())
 }
 
 /// Normalises key presses (across windows and unix based systems)

@@ -1,0 +1,371 @@
+//! Opening, saving and changing files, including the project and open tabs.
+use super::{Editor, FileContainer, FileLayout};
+use crate::config;
+use crate::config::Config;
+use crate::error::{OxError, Result};
+use crate::ui::{Feedback, size};
+use kaolinite::Document;
+use kaolinite::event::Error as KError;
+use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
+use std::{env, fs, io, io::ErrorKind, path::Path};
+use synoptic::Highlighter;
+
+fn detect_root(dir: &Path) -> &Path {
+    // Prefer the nearest repository or build manifest, including nested packages.
+    let markers = [
+        ".git",
+        "Cargo.toml",
+        "package.json",
+        "pyproject.toml",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "CMakeLists.txt",
+        "Makefile",
+    ];
+    if let Some(root) = dir
+        .ancestors()
+        .find(|p| markers.iter().any(|m| p.join(m).exists()))
+    {
+        return root;
+    }
+    let common = [
+        "src", "lib", "bin", "build", "dist", "tests", "test", "include", "out", "target",
+    ];
+    dir.ancestors()
+        .find(|p| {
+            p.file_name()
+                .and_then(|s| s.to_str())
+                .is_some_and(|s| !common.contains(&s))
+        })
+        .unwrap_or(dir)
+}
+
+impl FileContainer {
+    // A new path can change the language on create, Save As or rename.
+    fn set_path(&mut self, path: String, config: &Config) {
+        self.doc.file_name = Some(path);
+        let document = config!(config, document);
+        self.doc.set_tab_width(document.tab_width);
+        self.file_type = document.file_types.identify(&mut self.doc);
+        self.highlighter = self.file_type.as_ref().map_or_else(
+            || Highlighter::new(document.tab_width),
+            |kind| kind.get_highlighter(config, document.tab_width),
+        );
+        self.highlighter.run(&self.doc.lines);
+    }
+}
+
+impl Editor {
+    /// The first named document sets the root until the user chooses another folder.
+    fn detect_project(&mut self, file: &str) {
+        if self.project_root.is_none() {
+            self.project_root = Path::new(file)
+                .parent()
+                .map(|dir| detect_root(dir).to_string_lossy().into_owned());
+        }
+    }
+
+    pub fn project_root(&self) -> Result<String> {
+        self.project_root
+            .clone()
+            .or_else(kaolinite::utils::get_cwd)
+            .ok_or(OxError::InvalidPath)
+    }
+
+    /// Explicit folder selection takes precedence over automatic detection.
+    pub fn open_project(&mut self, folder: &str) -> Result<()> {
+        if !Path::new(folder).is_dir() {
+            return Err(OxError::InvalidPath);
+        }
+        self.project_root = Some(get_absolute_path(folder).ok_or(OxError::InvalidPath)?);
+        self.greet = false;
+        Ok(())
+    }
+
+    /// Function to open a document into the editor
+    pub fn open(&mut self, file_name: &str) -> Result<()> {
+        let file = self.open_fc(file_name)?;
+        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
+            // Atom already exists
+            files.insert((*ptr + 1).min(files.len()), file);
+        } else {
+            // Atom ought to be created
+            self.files = FileLayout::Atom(vec![file], 0);
+        }
+        Ok(())
+    }
+
+    /// Function to create a file container
+    pub fn open_fc(&mut self, file_name: &str) -> Result<FileContainer> {
+        // Reject the opening of directories
+        if file_or_dir(file_name) != "file" {
+            return Err(OxError::Kaolinite(KError::Io(std::io::Error::new(
+                std::io::ErrorKind::IsADirectory,
+                "This is a directory, not a file",
+            ))));
+        }
+        // Check if a file is already opened
+        if let Some((idx, ptr)) = self
+            .files
+            .find(&get_absolute_path(file_name).unwrap_or_default())
+        {
+            // Move to existing file
+            self.ptr.clone_from(&idx);
+            self.files.move_to(idx, ptr);
+            // Send out error message
+            let file = get_file_name(file_name).unwrap_or_default();
+            return Err(OxError::AlreadyOpen { file });
+        }
+        let mut size = size()?;
+        size.h = size.h.saturating_sub(1 + self.push_down);
+        let mut doc = Document::open(size, file_name)?;
+        if let Some(path) = &doc.file_name {
+            self.detect_project(path);
+        }
+        // Collect various data from the document
+        let tab_width = config!(self.config, document).tab_width;
+        doc.set_tab_width(tab_width);
+        doc.load_to(size.h);
+        let file_type = config!(self.config, document).file_types.identify(&mut doc);
+        // Update in the syntax highlighter
+        let mut highlighter = file_type.as_ref().map_or_else(
+            || Highlighter::new(tab_width),
+            |t| t.get_highlighter(&self.config, tab_width),
+        );
+        highlighter.run(&doc.lines);
+        // Add in the file
+        let file = FileContainer {
+            doc,
+            highlighter,
+            file_type,
+        };
+        Ok(file)
+    }
+
+    // Both tree clicks and search results should reuse an existing tab.
+    pub fn focus_file(&mut self, name: &str) -> Result<()> {
+        // A plugin can open a file while a terminal has focus. Keep the
+        // terminal and its neighbours intact by targeting a document pane.
+        if self.files.get_atom(&self.ptr).is_none() && self.files.len() != 0 {
+            let Some((path, _)) = self
+                .render_cache
+                .span
+                .iter()
+                .find(|(path, _)| self.files.get_atom(path).is_some())
+            else {
+                return Err(OxError::InvalidPath);
+            };
+            self.ptr.clone_from(path);
+        }
+        match self.open(name) {
+            Ok(()) => self.next(),
+            Err(OxError::AlreadyOpen { .. }) => (),
+            Err(err) => return Err(err),
+        }
+        self.update_cwd();
+        Ok(())
+    }
+
+    /// Function to try opening a document, and if it doesn't exist, create it
+    pub fn open_or_new(&mut self, file_name: String) -> Result<()> {
+        match self.open(&file_name) {
+            Err(OxError::Kaolinite(KError::Io(err)))
+                if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::IsADirectory) => {}
+            result => return result,
+        }
+        let path = std::path::absolute(file_name)?
+            .to_string_lossy()
+            .into_owned();
+        self.blank()?;
+        self.detect_project(&path);
+        if let Some((files, _)) = self.files.get_atom_mut(&self.ptr) {
+            files.last_mut().unwrap().set_path(path, &self.config);
+        }
+        Ok(())
+    }
+
+    /// Save the document to disk.
+    pub fn save(&mut self) -> Result<()> {
+        if let Some(doc) = self.try_doc_mut() {
+            if doc.file_name.is_none() && !doc.info.read_only {
+                return self.save_as();
+            }
+            // Perform the save
+            doc.save()?;
+            // All done
+            self.feedback = Feedback::Info("Document saved successfully".to_string());
+        }
+        Ok(())
+    }
+
+    /// save the document to the disk at a specified path
+    pub fn save_as(&mut self) -> Result<()> {
+        if self.try_doc().is_some() {
+            let file_name = self.prompt("Save as")?;
+            let doc = self.try_doc().unwrap();
+            let unnamed = doc.file_name.is_none();
+            doc.save_new(&file_name)?;
+            let switch = if unnamed {
+                true
+            } else {
+                match self.prompt("File saved. Continue editing the new file? [y/N]") {
+                    Ok(answer) => {
+                        answer.trim().eq_ignore_ascii_case("y")
+                            || answer.trim().eq_ignore_ascii_case("yes")
+                    }
+                    Err(OxError::Cancelled) => false,
+                    Err(err) => return Err(err),
+                }
+            };
+            if switch {
+                let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
+                self.detect_project(&path);
+                if let Some(file) = self.files.get_mut(&self.ptr) {
+                    file.set_path(path, &self.config);
+                    file.doc.mark_saved();
+                }
+                self.update_cwd();
+            }
+            // Commit events to event manager (for undo / redo)
+            self.try_doc_mut().unwrap().commit();
+            // All done
+            self.feedback = Feedback::Info(format!("Document saved as {file_name} successfully"));
+        }
+        Ok(())
+    }
+
+    /// Save all the open documents to the disk
+    pub fn save_all(&mut self) -> Result<()> {
+        let mut first_error = None;
+        self.files.for_each_file_mut(&mut |file| {
+            if !file.doc.info.read_only && let Err(err) = file.doc.save() {
+                first_error.get_or_insert(err);
+            }
+        });
+        if let Some(err) = first_error {
+            return Err(err.into());
+        }
+        self.feedback = Feedback::Info("Saved documents".to_string());
+        Ok(())
+    }
+
+    /// Updates the current working directory of the editor
+    pub fn update_cwd(&self) {
+        if let Some(name) = self.try_doc().and_then(|doc| doc.file_name.as_deref())
+            && let Some(cwd) = Path::new(name).parent()
+        {
+            let _ = env::set_current_dir(cwd);
+        }
+    }
+
+    pub fn create_path(path: &str) -> io::Result<()> {
+        if path.ends_with(std::path::is_separator) {
+            fs::create_dir_all(path)
+        } else {
+            fs::File::create_new(path).map(drop)
+        }
+    }
+
+    /// Finish writing plugin data before replacing an existing file. Never
+    /// reuse a leftover temporary file or replace a configuration symlink.
+    pub fn write_file(path: &str, data: &[u8]) -> io::Result<()> {
+        use io::Write;
+        let target = Path::new(path);
+        let target = if target.is_symlink() {
+            target.canonicalize()?
+        } else {
+            target.to_owned()
+        };
+        let mut tmp = target.as_os_str().to_owned();
+        tmp.push(".new");
+        let mut file = fs::File::create_new(&tmp)?;
+        let write = || -> io::Result<()> {
+            if let Ok(meta) = target.metadata() {
+                file.set_permissions(meta.permissions())?;
+            }
+            file.write_all(data)?;
+            file.sync_all()?;
+            drop(file);
+            fs::rename(&tmp, target)
+        };
+        let result = write();
+        if result.is_err() {
+            let _ = fs::remove_file(tmp);
+        }
+        result
+    }
+
+    pub fn copy_file(source: &str, path: &str) -> io::Result<()> {
+        let mut source = fs::File::open(source)?;
+        let permissions = source.metadata()?.permissions();
+        let mut dest = fs::File::create_new(path)?;
+        let result =
+            io::copy(&mut source, &mut dest).and_then(|_| dest.set_permissions(permissions));
+        if result.is_err() {
+            drop(dest);
+            let _ = fs::remove_file(path);
+        }
+        result
+    }
+
+    pub fn delete_file(&mut self, name: &str) -> Result<bool> {
+        if !Path::new(name).is_file() {
+            return Err(io::Error::other("Folders can't be deleted in Ox: too dangerous").into());
+        }
+        let path = get_absolute_path(name).unwrap_or_else(|| name.to_owned());
+        let question = if self.files.find(&path).is_some() {
+            format!("Delete {name} and close its open tabs without saving? [y/N]")
+        } else {
+            format!("Delete {name}? [y/N]")
+        };
+        if !self.prompt(question)?.trim().eq_ignore_ascii_case("y") {
+            return Ok(false);
+        }
+        fs::remove_file(name)?;
+        while let Some((pane, index)) = self.files.find(&path) {
+            if let Some((tabs, selected)) = self.files.get_atom_mut(pane) {
+                tabs.remove(index);
+                *selected = if *selected > index {
+                    *selected - 1
+                } else {
+                    (*selected).min(tabs.len().saturating_sub(1))
+                };
+            }
+        }
+        self.new_if_empty()?;
+        Ok(true)
+    }
+
+    pub fn move_path(&mut self, old_file: &str, path: &str) -> Result<()> {
+        // On Unix rename can silently replace an existing destination.
+        if Path::new(path).symlink_metadata().is_ok() {
+            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination exists").into());
+        }
+        let old = get_absolute_path(old_file).unwrap_or_else(|| old_file.to_owned());
+        fs::rename(old_file, path)?;
+        let path = get_absolute_path(path).unwrap_or_else(|| path.to_owned());
+        if self.project_root.as_ref() == Some(&old) {
+            self.project_root = Some(path.clone());
+        }
+        let cfg = &self.config;
+        self.files.for_each_file_mut(&mut |file| {
+            let Some(name) = &file.doc.file_name else {
+                return;
+            };
+            let Ok(absolute) = std::path::absolute(name) else {
+                return;
+            };
+            let Ok(suffix) = absolute.strip_prefix(&old) else {
+                return;
+            };
+            let new_name = if suffix.as_os_str().is_empty() {
+                path.clone()
+            } else {
+                Path::new(&path).join(suffix).to_string_lossy().into_owned()
+            };
+            file.set_path(new_name, cfg);
+        });
+        Ok(())
+    }
+}

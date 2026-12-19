@@ -1,5 +1,5 @@
 --[[
-Git v0.6
+Git v0.7
 
 A plug-in for git integration that provides features to: 
  - Choose which files to add to a commit
@@ -29,7 +29,7 @@ function git:repo_path()
 end
 
 function git:refresh_status()
-    local cwd = get_cwd()
+    local cwd = editor.cwd
     local duration_since_update = self.last_update and os.difftime(os.time(), self.last_update)
     if self.cwd ~= cwd or not duration_since_update or duration_since_update > 10 then
         self.cwd = cwd
