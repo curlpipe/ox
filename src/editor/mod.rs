@@ -109,7 +109,7 @@ impl Editor {
         size.h = size.h.saturating_sub(1 + self.push_down);
         let mut doc = Document::new(size);
         doc.set_tab_width(config!(self.config, document).tab_width);
-        doc.event_mgmt.force_not_with_disk = true;
+        doc.mark_saved();
         // Load all the lines within viewport into the document
         doc.load_to(size.h);
         // Update in the syntax highlighter

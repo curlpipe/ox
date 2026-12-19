@@ -648,11 +648,16 @@ impl Editor {
             } else {
                 get_parent(&input).unwrap_or_default()
             };
+            // Compare only the typed component. read_dir can normalize separators.
+            let prefix = input.rsplit(std::path::is_separator).next().unwrap_or_default();
             let suggestions = list_dir(&parent)
                 .unwrap_or_default()
-                .iter()
-                .filter(|p| p.starts_with(&input))
-                .cloned()
+                .into_iter()
+                .filter(|p| {
+                    let name = p.rsplit(std::path::is_separator).next().unwrap_or_default();
+                    name.starts_with(prefix)
+                        || (cfg!(windows) && name.to_lowercase().starts_with(&prefix.to_lowercase()))
+                })
                 .collect::<Vec<_>>();
             // Reset offset if we've changed suggestions / out of bounds
             if suggestions != old_suggestions || offset >= suggestions.len() {

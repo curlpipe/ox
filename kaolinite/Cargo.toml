@@ -16,7 +16,11 @@ error_set = "0.9"
 regex = "1"
 ropey = "1.6.1"
 smallvec = "1"
+tempfile = "3"
 unicode-width = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+winapi-util = "0.1"
 
 [dev-dependencies]
 rand = "0.10.5"

@@ -38,6 +38,7 @@ base64 = "0.23.1"
 crossterm = "0.29.0"
 jargon-args-ng = "0.4.1"
 kaolinite = { path = "./kaolinite" }
+same-file = "1"
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 error_set = "0.9"
 shellexpand = "3.1.2"

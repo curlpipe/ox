@@ -283,7 +283,9 @@ impl TabLine {
         let file_name = get_file_name(path);
         let file_name = file_name.as_deref().unwrap_or("[No Name]");
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |t| t.icon.as_str());
-        let modified = if fc.doc.is_saved() {
+        let modified = if fc.doc.info.lossy {
+            if fc.doc.is_saved() { "[lossy]" } else { "[lossy][+]" }
+        } else if fc.doc.is_saved() {
             ""
         } else {
             "[+]"
@@ -360,7 +362,9 @@ impl StatusLine {
         let file_name = file_name.as_deref().unwrap_or("[No Name]");
         let file_type = fc.file_type.as_ref().map_or("Unknown", |ft| ft.name.as_str());
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |ft| ft.icon.as_str());
-        let modified = if doc.is_saved() {
+        let modified = if doc.info.lossy {
+            if doc.is_saved() { "[lossy]" } else { "[lossy][+]" }
+        } else if doc.is_saved() {
             ""
         } else {
             "[+]"

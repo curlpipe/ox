@@ -11,7 +11,7 @@ error_set! {
                 KError::NoFileName => "This document has no file name, please use 'save as' instead".to_string(),
                 KError::OutOfRange => "Requested operation is out of range".to_string(),
                 KError::ReadOnlyFile => "This file is read only and can't be saved or edited".to_string(),
-                KError::ChangedOnDisk => source.to_string(),
+                KError::ChangedOnDisk | KError::Lossy => source.to_string(),
                 KError::Rope(rerr) => format!("Backend had an issue processing text: {rerr}"),
                 KError::Io(ioerr) => format!("I/O Error: {ioerr}"),
             }
@@ -29,6 +29,8 @@ error_set! {
         AlreadyOpen {
             file: String,
         },
+        #[display("{}", msg)]
+        FileOperation { msg: String },
         InvalidPath,
         // None, <--- Needed???
     }

@@ -88,7 +88,9 @@ error_set! {
         OutOfRange,
         ReadOnlyFile,
         #[display("File changed on disk. Use Save As to preserve your edits.")]
-        ChangedOnDisk
+        ChangedOnDisk,
+        #[display("Invalid UTF-8 was replaced. Use Save As to write a UTF-8 copy.")]
+        Lossy
     }
 }
 

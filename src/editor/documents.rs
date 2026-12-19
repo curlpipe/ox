@@ -169,6 +169,19 @@ impl FileLayout {
             .map(|(path, _)| path)
     }
 
+    // Hard links share content, but tree operations still target one path.
+    pub fn find_document(&self, name: &str) -> Option<(Vec<usize>, usize)> {
+        self.find_tab(&mut Vec::new(), &|files| {
+            files.iter().position(|file| {
+                file.doc.file_name.as_deref().is_some_and(|path| {
+                    path == name
+                        || (cfg!(windows) && path.eq_ignore_ascii_case(name))
+                        || same_file::is_same_file(path, name).unwrap_or(false)
+                })
+            })
+        })
+    }
+
     pub fn find(&self, name: &str) -> Option<(Vec<usize>, usize)> {
         self.find_tab(&mut Vec::new(), &|files| {
             files.iter().position(|file| {

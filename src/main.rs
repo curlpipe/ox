@@ -368,6 +368,8 @@ fn initialise_buffers(
         for file in tabs {
             if read_only {
                 file.doc.info.read_only = true;
+                // A missing path opened with -r cannot be created by Save All.
+                file.doc.event_mgmt.force_not_with_disk = false;
             }
             if let Some(kind) = &kind {
                 file.highlighter = kind.get_highlighter(&editor.config, tab_width);

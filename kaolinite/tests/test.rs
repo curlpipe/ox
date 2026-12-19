@@ -314,6 +314,39 @@ fn errors() {
 }
 
 #[test]
+fn disk_conflict_with_matching_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.txt");
+    std::fs::write(&path, b"abc\n").unwrap();
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    let mut doc = Document::open(Size::is(80, 24), path.to_str().unwrap()).unwrap();
+    doc.file.insert(0, "X");
+    std::fs::write(&path, b"EXT\n").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    assert!(matches!(doc.save(), Err(Error::ChangedOnDisk)));
+    assert_eq!(std::fs::read(&path).unwrap(), b"EXT\n");
+    assert!(!doc.is_saved());
+}
+
+#[test]
+fn disk_loss_and_copy_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let dest = dir.path().join("copy");
+    std::fs::write(&source, b"abc\xff").unwrap();
+    let mut doc = Document::open(Size::is(80, 24), source.to_str().unwrap()).unwrap();
+    assert!(doc.info.lossy);
+    assert!(matches!(doc.save(), Err(Error::Lossy)));
+    doc.info.read_only = true;
+    let copy = doc.save_copy(dest.to_str().unwrap()).unwrap();
+    std::fs::write(&dest, b"external").unwrap();
+    assert!(matches!(doc.adopt_copy(copy), Err(Error::ChangedOnDisk)));
+    assert!(doc.info.read_only && doc.info.lossy);
+    assert_eq!(std::fs::read(source).unwrap(), b"abc\xff");
+    assert_eq!(std::fs::read(dest).unwrap(), b"external");
+}
+
+#[test]
 fn document_disks() {
     // Standard test
     let mut doc = Document::open(Size::is(100, 10), "tests/data/saving.txt").unwrap();

@@ -6,9 +6,21 @@ use crate::error::{OxError, Result};
 use crate::ui::{Feedback, size};
 use kaolinite::Document;
 use kaolinite::event::Error as KError;
-use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
+use kaolinite::utils::{canonical_path_name, get_absolute_path, get_file_name};
 use std::{env, fs, io, io::ErrorKind, path::Path};
 use synoptic::Highlighter;
+
+// Canonicalize the parent too when the final component does not exist yet.
+fn document_path(name: &str) -> io::Result<String> {
+    let path = std::path::absolute(name)?;
+    let normalized = path.canonicalize().unwrap_or_else(|_| {
+        match (path.parent().and_then(|p| p.canonicalize().ok()), path.file_name()) {
+            (Some(parent), Some(base)) => parent.join(base),
+            _ => path,
+        }
+    });
+    Ok(canonical_path_name(&normalized))
+}
 
 fn detect_root(dir: &Path) -> &Path {
     // Prefer the nearest repository or build manifest, including nested packages.
@@ -98,24 +110,23 @@ impl Editor {
 
     /// Function to create a file container
     pub fn open_fc(&mut self, file_name: &str) -> Result<FileContainer> {
-        // Reject the opening of directories
-        if file_or_dir(file_name) != "file" {
-            return Err(OxError::Kaolinite(KError::Io(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "This is a directory, not a file",
-            ))));
-        }
-        // Check if a file is already opened
-        if let Some((idx, ptr)) = self
-            .files
-            .find(&get_absolute_path(file_name).unwrap_or_default())
-        {
+        let path = document_path(file_name)?;
+        if let Some((idx, ptr)) = self.files.find_document(&path) {
             // Move to existing file
             self.ptr.clone_from(&idx);
             self.files.move_to(idx, ptr);
+            if let Some(doc) = self.try_doc() {
+                doc.check_disk().map_err(|err| OxError::FileOperation {
+                    msg: format!("Buffer kept. Close and reopen to reload. {err}"),
+                })?;
+            }
             // Send out error message
             let file = get_file_name(file_name).unwrap_or_default();
             return Err(OxError::AlreadyOpen { file });
+        }
+        let metadata = fs::metadata(file_name).map_err(KError::Io)?;
+        if !metadata.is_file() {
+            return Err(KError::Io(io::Error::new(ErrorKind::IsADirectory, "Expected a regular file")).into());
         }
         let mut size = size()?;
         size.h = size.h.saturating_sub(1 + self.push_down);
@@ -171,16 +182,17 @@ impl Editor {
     pub fn open_or_new(&mut self, file_name: String) -> Result<()> {
         match self.open(&file_name) {
             Err(OxError::Kaolinite(KError::Io(err)))
-                if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::IsADirectory) => {}
+                if err.kind() == ErrorKind::NotFound => {}
             result => return result,
         }
-        let path = std::path::absolute(file_name)?
-            .to_string_lossy()
-            .into_owned();
+        let path = document_path(&file_name)?;
         self.blank()?;
         self.detect_project(&path);
-        if let Some((files, _)) = self.files.get_atom_mut(&self.ptr) {
-            files.last_mut().unwrap().set_path(path, &self.config);
+        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
+            let index = (*ptr + 1).min(files.len() - 1);
+            let file = &mut files[index];
+            file.set_path(path, &self.config);
+            file.doc.event_mgmt.force_not_with_disk = true;
         }
         Ok(())
     }
@@ -190,6 +202,10 @@ impl Editor {
         if let Some(doc) = self.try_doc_mut() {
             if doc.file_name.is_none() && !doc.info.read_only {
                 return self.save_as();
+            }
+            if doc.is_saved() && !doc.info.lossy {
+                self.feedback = Feedback::Info("No changes to save".into());
+                return Ok(());
             }
             // Perform the save
             doc.save()?;
@@ -202,11 +218,18 @@ impl Editor {
     /// save the document to the disk at a specified path
     pub fn save_as(&mut self) -> Result<()> {
         if self.try_doc().is_some() {
-            let file_name = self.prompt("Save as")?;
+            let mut file_name = self.prompt("Save as")?;
+            while file_name.is_empty() {
+                file_name = self.prompt("Filename required. Save as")?;
+            }
+            let path = document_path(&file_name)?;
+            let same = self.try_doc().unwrap().file_name.as_deref() == Some(&path);
+            if !same && self.files.find_document(&path).is_some() {
+                return Err(OxError::AlreadyOpen { file: file_name });
+            }
             let doc = self.try_doc().unwrap();
-            let unnamed = doc.file_name.is_none();
-            doc.save_new(&file_name)?;
-            let switch = if unnamed {
+            let copy = doc.save_copy(&path)?;
+            let switch = if same || doc.file_name.is_none() {
                 true
             } else {
                 match self.prompt("File saved. Continue editing the new file? [y/N]") {
@@ -219,11 +242,17 @@ impl Editor {
                 }
             };
             if switch {
-                let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
+                self.try_doc_mut().unwrap().adopt_copy(copy).map_err(|err| {
+                    let reason = match err {
+                        KError::Io(e) if e.kind() == ErrorKind::NotFound => "disappeared".into(),
+                        KError::ChangedOnDisk => "changed on disk".into(),
+                        other => other.to_string(),
+                    };
+                    OxError::FileOperation { msg: format!("{file_name} {reason}. Retry Save As.") }
+                })?;
                 self.detect_project(&path);
                 if let Some(file) = self.files.get_mut(&self.ptr) {
                     file.set_path(path, &self.config);
-                    file.doc.mark_saved();
                 }
                 self.update_cwd();
             }
@@ -237,16 +266,37 @@ impl Editor {
 
     /// Save all the open documents to the disk
     pub fn save_all(&mut self) -> Result<()> {
-        let mut first_error = None;
+        let mut saved = 0;
+        let mut failures = Vec::new();
         self.files.for_each_file_mut(&mut |file| {
-            if !file.doc.info.read_only && let Err(err) = file.doc.save() {
-                first_error.get_or_insert(err);
+            let doc = &mut file.doc;
+            if doc.is_saved() {
+                return;
+            }
+            match doc.save() {
+                Ok(()) => saved += 1,
+                Err(err) => {
+                    let name = doc.file_name.as_deref().and_then(get_file_name).unwrap_or_else(|| "[unnamed]".into());
+                    let reason = match err {
+                        KError::NoFileName => "use Save As".into(),
+                        KError::ReadOnlyFile => "read only".into(),
+                        KError::ChangedOnDisk => "changed on disk".into(),
+                        other => other.to_string(),
+                    };
+                    failures.push(format!("{name} ({reason})"));
+                }
             }
         });
-        if let Some(err) = first_error {
-            return Err(err.into());
+        if !failures.is_empty() {
+            return Err(OxError::FileOperation {
+                msg: format!("Saved {saved}, failed {}: {}", failures.len(), failures.join(", ")),
+            });
         }
-        self.feedback = Feedback::Info("Saved documents".to_string());
+        self.feedback = Feedback::Info(if saved == 0 {
+            "No changes to save".into()
+        } else {
+            format!("Saved {saved} document(s)")
+        });
         Ok(())
     }
 
