@@ -220,20 +220,14 @@ impl Document {
         self.char_ptr = 0;
         self.old_cursor = 0;
         // Calculate where to move the cursor
-        let new_cursor_y = self.cursor.loc.y + self.size.h;
-        let lines = self.len_lines();
-        if new_cursor_y <= lines {
-            // Cursor is in range, move to the new location and shift down offset proportionally
-            self.cursor.loc.y = new_cursor_y;
-            self.offset.y += self.size.h;
-        } else if lines < self.offset.y + self.size.h {
-            // End line is in view, no need to move offset
-            self.cursor.loc.y = lines.saturating_sub(1);
-        } else {
+        let new_cursor_y = self.cursor.loc.y.saturating_add(self.size.h);
+        if new_cursor_y >= self.len_lines() {
             // Cursor would be out of range (adjust to bottom of document)
-            self.cursor.loc.y = lines.saturating_sub(1);
-            self.offset.y = lines.saturating_sub(self.size.h);
+            self.move_bottom();
+            return;
         }
+        self.cursor.loc.y = new_cursor_y;
+        self.offset.y += self.size.h;
         // Clean up
         self.load_to(self.offset.y + self.size.h);
         self.cancel_selection();
@@ -242,6 +236,7 @@ impl Document {
     /// Function to go to a specific position
     pub fn move_to(&mut self, loc: &Loc) {
         self.select_to(loc);
+        self.old_cursor = self.loc().x;
         self.cancel_selection();
     }
 

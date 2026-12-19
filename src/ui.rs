@@ -8,7 +8,7 @@ use base64::prelude::*;
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{
-        Event as CEvent, KeyCode as KCode, KeyEvent, KeyEventKind, KeyModifiers as KMod,
+        DisableBracketedPaste, EnableBracketedPaste, Event as CEvent, KeyCode as KCode, KeyEvent, KeyEventKind, KeyModifiers as KMod,
     },
     execute, queue,
     style::{Attribute, Color, SetAttribute, SetBackgroundColor as Bg, SetForegroundColor as Fg},
@@ -19,7 +19,7 @@ use crossterm::{
 };
 #[cfg(not(windows))]
 use crossterm::event::{
-    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture,
+    DisableMouseCapture, EnableMouseCapture,
     KeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use kaolinite::utils::{width, Size};
@@ -184,6 +184,7 @@ fn restore_terminal() {
 
 #[cfg(windows)]
 fn restore_input() {
+    let _ = execute!(stdout(), DisableBracketedPaste);
     let _ = console_input::restore();
 }
 
@@ -329,7 +330,8 @@ impl Terminal {
     #[cfg(windows)]
     fn start_input(&mut self) -> std::io::Result<()> {
         let mouse = self.config.borrow::<TerminalConfig>().unwrap().mouse_enabled;
-        console_input::enable(mouse)
+        console_input::enable(mouse)?;
+        execute!(self.stdout, EnableBracketedPaste)
     }
 
     #[cfg(not(windows))]
@@ -347,7 +349,9 @@ impl Terminal {
 
     #[cfg(windows)]
     fn end_input(&mut self) -> std::io::Result<()> {
-        console_input::restore()
+        let result = execute!(self.stdout, DisableBracketedPaste);
+        console_input::restore()?;
+        result
     }
 
     #[cfg(not(windows))]

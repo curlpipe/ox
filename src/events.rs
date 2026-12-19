@@ -1,7 +1,11 @@
 use crate::{ged, handle_lua_error, CEvent, Editor, Feedback, KeyEvent, KeyEventKind, Result};
 use crate::editor::{allowed_by_multi_cursor, handle_multiple_cursors, DocumentMouse};
 use crate::{handle_event, run_editor_command};
-use crossterm::event::{KeyCode, KeyModifiers, poll, read};
+use crossterm::event::{KeyCode, KeyModifiers};
+#[cfg(not(windows))]
+use crossterm::event::{poll, read};
+#[cfg(windows)]
+use crate::console_input::{poll, read};
 use mlua::{AnyUserData, Lua};
 use std::time::Duration;
 

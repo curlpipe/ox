@@ -274,6 +274,9 @@ impl Editor {
     pub fn copy(&mut self) -> Result<bool> {
         if let Some(doc) = self.try_doc().filter(|doc| !doc.is_selection_empty()) {
             let selected_text = doc.selection_text();
+            if selected_text.is_empty() {
+                return Ok(false);
+            }
             self.terminal.copy(&selected_text)?;
             Ok(true)
         } else {

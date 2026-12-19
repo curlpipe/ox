@@ -679,7 +679,8 @@ fn document_moving() {
     doc.exe(Event::InsertLine(11, st!("----test hello there----")));
     doc.move_to(&Loc { x: 7, y: 11 });
     doc.move_next_word();
-    assert_eq!(doc.loc(), Loc { x: 14, y: 11 });
+    assert_eq!(doc.loc(), Loc { x: 8, y: 11 });
+    assert_eq!(doc.prev_word_index(Loc::at(7, 11)), 4);
     doc.move_to(&Loc { x: 0, y: 11 });
     assert_eq!(doc.prev_word_close(Loc { x: 0, y: 11 }), 0);
     assert_eq!(doc.prev_word_close(Loc { x: 2, y: 11 }), 0);

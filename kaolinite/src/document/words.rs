@@ -85,9 +85,9 @@ impl Document {
         let state = self.cursor_word_state(&line, &words, x);
         match state {
             // Go to start of line if at beginning
-            WordState::AtEnd(0) | WordState::InCenter(0) | WordState::AtStart(0) => 0,
-            // Cursor is at the middle / end of a word, move to previous end
-            WordState::AtEnd(idx) | WordState::InCenter(idx) => {
+            WordState::AtEnd(0) | WordState::AtStart(0) => 0,
+            WordState::InCenter(idx) => Searcher::raw_to_char(words[idx].0, &line),
+            WordState::AtEnd(idx) => {
                 Searcher::raw_to_char(words[idx.saturating_sub(1)].1, &line)
             }
             WordState::AtStart(idx) => Searcher::raw_to_char(words[idx.saturating_sub(1)].0, &line),
@@ -175,8 +175,8 @@ impl Document {
         let words = self.word_boundaries(&line);
         let state = self.cursor_word_state(&line, &words, x);
         match state {
-            // Cursor is at the middle / end of a word, move to next end
-            WordState::AtEnd(idx) | WordState::InCenter(idx) => {
+            WordState::InCenter(idx) => Searcher::raw_to_char(words[idx].1, &line),
+            WordState::AtEnd(idx) => {
                 if let Some(word) = words.get(idx + 1) {
                     Searcher::raw_to_char(word.1, &line)
                 } else {
@@ -242,40 +242,16 @@ impl Document {
             return Ok(());
         }
         let line = self.line(y).unwrap_or_default();
-        let words = self.word_boundaries(&line);
-        let state = self.cursor_word_state(&line, &words, x);
-        let delete_upto = match state {
-            WordState::InCenter(idx) | WordState::AtEnd(idx) => {
-                // Delete back to start of this word
-                Searcher::raw_to_char(words[idx].0, &line)
-            }
-            WordState::AtStart(0) => 0,
-            WordState::AtStart(idx) => {
-                // Delete back to start of the previous word
-                Searcher::raw_to_char(words[idx.saturating_sub(1)].0, &line)
-            }
-            WordState::Out => {
-                // Delete back to the end of the previous word
-                let mut shift_back = x;
-                while let WordState::Out = self.cursor_word_state(&line, &words, shift_back) {
-                    shift_back = shift_back.saturating_sub(1);
-                    if shift_back == 0 {
-                        break;
-                    }
-                }
-                let char = line.chars().nth(shift_back);
-                let state = self.cursor_word_state(&line, &words, shift_back);
-                match (char, state) {
-                    // Shift to start of previous word if there is a space
-                    (Some(' '), WordState::AtEnd(idx)) => {
-                        Searcher::raw_to_char(words[idx].0, &line)
-                    }
-                    // Shift to end of previous word if there is not a space
-                    (_, WordState::AtEnd(idx)) => Searcher::raw_to_char(words[idx].1, &line),
-                    _ => 0,
-                }
-            }
-        };
+        let prefix = &line[..Searcher::char_to_raw(x, &line)];
+        let delete_upto = WORDS.find_iter(prefix).last().map_or(0, |word| {
+            let gap = &prefix[word.end()..];
+            let start = if gap.is_empty() || gap.starts_with(' ') {
+                word.start()
+            } else {
+                word.end()
+            };
+            Searcher::raw_to_char(start, prefix)
+        });
         if delete_upto != x {
             self.commit();
         }

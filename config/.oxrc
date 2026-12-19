@@ -1,4 +1,28 @@
 -- Configure Events --
+local function move_lines(delta)
+    local cursor, anchor = editor.cursor, editor.selection
+    if not cursor or not anchor then return end
+    local first, last = math.min(cursor.y, anchor.y), math.max(cursor.y, anchor.y)
+    if first + delta < 1 or last + delta > editor.document_length then return end
+
+    editor:commit()
+    local move = delta < 0 and editor.move_line_up or editor.move_line_down
+    if first == last and cursor.x == anchor.x then
+        move(editor)
+        if autoindent then autoindent:fix_indent() end
+        return
+    end
+    -- Move the leading edge first, then restore the original selection direction.
+    if delta > 0 then first, last = last, first end
+    for line = first, last, -delta do
+        editor:move_to(cursor.x, line)
+        move(editor)
+    end
+    editor:move_to(anchor.x, anchor.y + delta)
+    editor:select_to(cursor.x, cursor.y + delta)
+    editor:cursor_snap()
+end
+
 event_mapping = {
     -- Cursor movement
     ["up"] = function() 
@@ -41,8 +65,11 @@ event_mapping = {
         editor:cursor_to_viewport()
     end,
     ["ctrl_g"] = function()
-        local line = editor:prompt("Go to line")
-        editor:move_to(0, tonumber(line))
+        local input = editor:prompt("Go to line", true)
+        if not input then return end
+        local line = math.tointeger(tonumber(input))
+        if not line or line < 0 then return editor:display_error("Invalid line number") end
+        editor:move_to(0, line)
     end,
     -- Selection
     ["shift_up"] = function()
@@ -220,58 +247,8 @@ event_mapping = {
     ["ctrl_k"] = function()
         editor:open_command_line()
     end,
-    ["alt_up"] = function()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local single = select.x == cursor.x and select.y == cursor.y
-        editor:commit()
-        if single then
-            -- move single line
-            editor:move_line_up()
-            if autoindent then autoindent:fix_indent() end
-        else
-            -- move an entire selection
-            if cursor.y > select.y then
-                for line = select.y, cursor.y do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_up()
-                end
-            else
-                for line = cursor.y, select.y do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_up()
-                end
-            end
-            editor:move_to(cursor.x, cursor.y - 1)
-            editor:select_to(select.x, select.y - 1)
-        end
-    end,
-    ["alt_down"] = function()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local single = select.x == cursor.x and select.y == cursor.y
-        editor:commit()
-        if single then
-            -- move single line
-            editor:move_line_down()
-            if autoindent then autoindent:fix_indent() end
-        else
-            -- move an entire selection
-            if cursor.y > select.y then
-                for line = cursor.y, select.y, -1 do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_down()
-                end
-            else
-                for line = select.y, cursor.y, -1 do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_down()
-                end
-            end
-            editor:move_to(cursor.x, cursor.y + 1)
-            editor:select_to(select.x, select.y + 1)
-        end
-    end,
+    ["alt_up"] = function() move_lines(-1) end,
+    ["alt_down"] = function() move_lines(1) end,
     ["ctrl_w"] = function()
         editor:remove_word()
     end,
