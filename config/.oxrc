@@ -224,6 +224,7 @@ event_mapping = {
         help_message.enabled = not help_message.enabled
     end,
     ["ctrl_d"] = function()
+        editor:commit()
         local cursor = editor.cursor
         local select = editor.selection
         local no_select = select.x == cursor.x and select.y == cursor.y
@@ -243,6 +244,7 @@ event_mapping = {
                 end
             end
         end
+        editor:commit()
     end,
     ["ctrl_k"] = function()
         editor:open_command_line()

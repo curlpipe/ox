@@ -107,6 +107,7 @@ pub struct EventMgmt {
     pub saved_content: Option<Rope>,
     /// Store the last event to occur (so that we can see if there is a change)
     pub last_event: Option<Event>,
+    pub last_edit: Option<std::time::Instant>,
     /// Flag to force the file not to be with disk (i.e. file only exists in memory)
     pub force_not_with_disk: bool,
 }
@@ -158,6 +159,8 @@ impl EventMgmt {
 
     /// To be called when a snapshot needs to be registered
     pub fn commit(&mut self, snapshot: Snapshot) {
+        self.last_event = None;
+        self.last_edit = None;
         // Only commit when previous snapshot differs
         let ptr = self.ptr.unwrap_or(0);
         if !self.matches_content(ptr, &snapshot.content) {
@@ -197,6 +200,7 @@ impl EventMgmt {
 
     /// Get previous snapshot to restore to
     pub fn undo(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
+        self.ptr?;
         // Commit pending edits before moving back one entry in history.
         self.commit(snapshot);
         let previous = self.ptr?.checked_sub(1)?;
@@ -212,6 +216,7 @@ impl EventMgmt {
             self.clear_redo();
         }
         let next = self.history.get(ptr + 1)?.clone();
+        self.last_event = None;
         self.ptr = Some(ptr + 1);
         Some(next)
     }

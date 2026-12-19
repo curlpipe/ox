@@ -292,12 +292,14 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("remove_word", |_, editor, ()| {
+            let playing = editor.macro_man.playing;
             if let Some(doc) = editor.try_doc_mut() {
                 if doc.info.read_only {
                     return Ok(());
                 }
                 let had_selection = !doc.is_selection_empty();
-                if let Err(error) = doc.delete_word() {
+                let result = if playing { doc.delete_word_grouped() } else { doc.delete_word() };
+                if let Err(error) = result {
                     editor.feedback = Feedback::Error(error.to_string());
                     return Ok(());
                 }

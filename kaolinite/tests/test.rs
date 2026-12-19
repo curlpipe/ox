@@ -478,6 +478,23 @@ fn document_deletion() {
 }
 
 #[test]
+fn undo_branch_does_not_restore_an_abandoned_selection() {
+    let mut doc = Document::new(Size::is(80, 24));
+    doc.edit_text(0..1, "abc\ndef\n", 0);
+    doc.select_to(&Loc::at(2, 0));
+    doc.commit();
+    doc.edit_text(0..2, "X", 1);
+    doc.move_to(&Loc::at(2, 1));
+    doc.undo().unwrap();
+    assert_eq!(doc.selection_text(), "ab");
+    doc.move_to(&Loc::at(2, 1));
+    doc.edit_text(6..6, "Y", 7);
+    doc.undo().unwrap();
+    assert_eq!(doc.char_loc(), Loc::at(2, 1));
+    assert!(doc.is_selection_empty());
+}
+
+#[test]
 fn document_undo_redo() {
     let mut doc = Document::open(Size::is(100, 10), "tests/data/unicode.txt").unwrap();
     doc.load_to(100);

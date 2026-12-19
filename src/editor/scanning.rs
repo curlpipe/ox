@@ -456,6 +456,7 @@ impl Editor {
             // Do the replacement
             doc.replace(loc, text, into)?;
             doc.move_to(&loc);
+            doc.commit();
             // Update syntax highlighter
             self.update_highlighter();
             if let Some(file) = self.files.get_mut(self.ptr.clone()) {
@@ -469,6 +470,7 @@ impl Editor {
     fn do_replace_all(&mut self, target: &str, into: &str) {
         if let Some(doc) = self.try_doc_mut() {
             doc.replace_all(target, into);
+            doc.commit();
             self.reload_highlight();
         }
     }

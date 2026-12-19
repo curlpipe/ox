@@ -231,10 +231,15 @@ impl Document {
     /// # Errors
     /// Errors if out of range
     pub fn delete_word(&mut self) -> Result<()> {
+        self.commit();
+        self.delete_word_grouped()
+    }
+
+    /// Delete within an existing undo group, such as macro playback.
+    pub fn delete_word_grouped(&mut self) -> Result<()> {
         self.ensure_writable()?;
         let Loc { x, y } = self.char_loc();
         if !self.is_selection_empty() {
-            self.commit();
             self.remove_selection();
             return Ok(());
         }
@@ -252,9 +257,6 @@ impl Document {
             };
             Searcher::raw_to_char(start, prefix)
         });
-        if delete_upto != x {
-            self.commit();
-        }
         self.delete_exact(y, delete_upto..x)
     }
 

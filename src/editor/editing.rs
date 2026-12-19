@@ -54,6 +54,7 @@ impl Editor {
 
         // Work out if selection replacement is needed and handle new row creation in an empty document
         let replace_selection = !doc.is_selection_empty() && !doc.info.read_only;
+        let creating_row = !replace_selection && doc.loc().y == doc.len_lines();
         if !replace_selection {
             self.new_row()?;
         }
@@ -80,7 +81,13 @@ impl Editor {
 
         // Perform the insertion event
         let loc = self.try_doc().unwrap().char_loc();
-        self.exe(Event::Insert(loc, text))?;
+        let insert = Event::Insert(loc, text);
+        if creating_row {
+            // The automatic row and its first character are one edit.
+            self.try_doc_mut().unwrap().exe(insert)?;
+        } else {
+            self.exe(insert)?;
+        }
         if let Some(file) = self.files.get_mut(self.ptr.clone()) {
             if !file.doc.info.read_only {
                 file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
@@ -142,6 +149,9 @@ impl Editor {
                     doc.commit();
                 }
                 doc.remove_selection();
+                if !playing {
+                    doc.commit();
+                }
                 self.reload_highlight();
                 return Ok(());
             }

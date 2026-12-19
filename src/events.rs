@@ -166,6 +166,11 @@ pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
 
 // Find out where to source an event from and source it
 fn get_event(editor: &mut Editor) -> Option<EditorInput> {
+    if editor.macro_man.playing && editor.macro_man.reps == 0 {
+        if let Some(doc) = editor.try_doc_mut() {
+            doc.commit();
+        }
+    }
     if editor.macro_man.playing && editor.macro_man.ptr == 0 {
         editor.last_click = None;
     }

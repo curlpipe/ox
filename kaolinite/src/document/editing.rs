@@ -209,8 +209,14 @@ impl Document {
         let joins_crlf = previous_cr && self.file.line_to_char(first) == range.start;
         let start = range.start;
         // Cursor placement can change since the last commit without changing the text.
-        if let Some(snapshot) = self.event_mgmt.ptr.and_then(|ptr| self.event_mgmt.history.get_mut(ptr)) {
+        if let Some(ptr) = self.event_mgmt.ptr {
+            let branching = ptr + 1 < self.event_mgmt.history.len();
+            let snapshot = &mut self.event_mgmt.history[ptr];
             if snapshot.content.is_instance(&self.file) {
+                // An abandoned branch must not reselect text on a different line.
+                if branching && snapshot.cursor.loc != snapshot.cursor.selection_end {
+                    snapshot.cursor = self.cursor;
+                }
                 snapshot.secondary_cursors.clone_from(&self.secondary_cursors);
             }
         }
@@ -285,6 +291,7 @@ impl Document {
             }
         }
 
+        self.event_mgmt.last_edit = Some(std::time::Instant::now());
         self.move_to_file_char(cursor);
         for (loc, offset) in self.secondary_cursors.iter_mut().zip(cursor_offsets) {
             let y = self.file.char_to_line(offset);

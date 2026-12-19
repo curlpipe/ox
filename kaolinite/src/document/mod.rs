@@ -98,8 +98,8 @@ impl Document {
     /// Will return an error if the event was unable to be completed.
     pub fn exe(&mut self, ev: Event) -> Result<()> {
         if !self.info.read_only {
-            self.event_mgmt.last_event = Some(ev.clone());
-            self.forth(ev)?;
+            self.forth(ev.clone())?;
+            self.event_mgmt.last_event = Some(ev);
         }
         self.cancel_selection();
         Ok(())

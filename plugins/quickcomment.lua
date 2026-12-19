@@ -1,5 +1,5 @@
 --[[
-Quickcomment v0.4
+Quickcomment v0.5
 
 A plug-in to help you comment and uncomment lines quickly
 ]]--
@@ -114,4 +114,5 @@ event_mapping["alt_c"] = function()
     end
     -- Avoid weird behaviour with cursor moving up and down
     editor:cursor_snap()
+    editor:commit()
 end

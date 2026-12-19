@@ -49,8 +49,6 @@ pub struct Editor {
     pub feedback: Feedback,
     /// Will be some if there is an outstanding command to be run
     pub command: Option<String>,
-    /// Will store the last time the editor was interacted with (to track inactivity)
-    pub last_active: Instant,
     /// Used for storing amount to push document down
     pub push_down: usize,
     /// Used to cache the location of the configuration file
@@ -84,7 +82,6 @@ impl Editor {
             needs_rerender: true,
             feedback: Feedback::None,
             command: None,
-            last_active: Instant::now(),
             push_down: 1,
             config_path: "~/.oxrc".to_string(),
             plugin_active: false,
@@ -298,15 +295,15 @@ impl Editor {
             },
             // File behaviour
             _ => {
-                // Check period of inactivity
-                let end = Instant::now();
-                let inactivity = end.duration_since(self.last_active).as_millis() as usize;
-                // Commit if over user-defined period of inactivity
-                if inactivity > config!(self.config, document).undo_period * 1000 {
-                    self.try_doc_mut().unwrap().commit();
+                let period = config!(self.config, document).undo_period;
+                if !self.macro_man.playing
+                    && let Some(doc) = self.try_doc_mut()
+                    && doc.event_mgmt.last_edit.is_some_and(|time| {
+                        time.elapsed() > std::time::Duration::from_secs(period as u64)
+                    })
+                {
+                    doc.commit();
                 }
-                // Register this activity
-                self.last_active = Instant::now();
                 // Editing - these key bindings can't be modified (only added to)!
                 match (modifiers, code) {
                     // Core key bindings (non-configurable behaviour)
