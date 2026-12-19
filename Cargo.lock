@@ -240,10 +240,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "jargon-args"
-version = "0.2.7"
+name = "jargon-args-ng"
+version = "0.4.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b9d38e5712e29fb0c2caeb33b1803c8feade6e3380c7a92788fb219999b2849e"
+checksum = "760db1e805233e7b6739a8c4905fc41c4a89cfe614aaaebf29ffa7677d102180"
 
 [[package]]
 name = "kaolinite"
@@ -437,7 +437,7 @@ dependencies = [
  "crossterm",
  "crossterm_winapi",
  "error_set",
- "jargon-args",
+ "jargon-args-ng",
  "kaolinite",
  "mio",
  "mlua",

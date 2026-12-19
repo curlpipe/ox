@@ -44,14 +44,20 @@ macro_rules! ged {
 /// Entry point - grabs command line arguments and runs the editor
 fn main() {
     // Interact with user to find out what they want to do
-    let cli = CommandLineInterface::new();
+    let cli = CommandLineInterface::new().unwrap_or_else(|err| {
+        eprintln!("ox: {err}");
+        std::process::exit(2);
+    });
 
     // Handle help and version options
     cli.basic_options();
-    let stdin = if cli.flags.config_assist && !cli.flags.stdin {
+    let stdin = if cli.flags.config_assist {
         None
     } else {
-        cli::get_stdin(cli.flags.stdin).unwrap_or_else(|err| panic!("Could not read stdin: {err}"))
+        cli::get_stdin().unwrap_or_else(|err| {
+            eprintln!("ox: Could not read stdin: {err}");
+            std::process::exit(1);
+        })
     };
 
     // Activate configuration assistant if applicable
@@ -117,59 +123,17 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     if folders.len() > 1 {
         fatal_error("Open one project folder at a time");
     }
-    for (c, file) in files.into_iter().enumerate() {
+    for file in files {
         // Reset cwd
         let _ = std::env::set_current_dir(&cwd);
         // Open the file
         let result = ged!(mut &editor).open_or_new(file.clone());
         handle_file_opening(&editor, result, file);
-        // Set read only if applicable
-        if cli.flags.read_only {
-            ged!(mut &editor).get_doc(c).info.read_only = true;
-        }
-        // Set highlighter if applicable
-        if let Some(ref file_type) = cli.file_type {
-            let tab_width = config!(ged!(&editor).config, document).tab_width;
-            let file_type = config!(ged!(mut &editor).config, document)
-                .file_types
-                .get_name(file_type)
-                .unwrap_or_default();
-            let mut highlighter = file_type.get_highlighter(&ged!(&editor).config, tab_width);
-            highlighter.run(&ged!(mut &editor).get_doc(c).lines);
-            let mut editor = ged!(mut &editor);
-            let current_ptr = editor.ptr.clone();
-            let file = &mut editor.files.get_atom_mut(current_ptr).unwrap().0[c];
-            file.highlighter = highlighter;
-            file.file_type = Some(file_type);
-        }
         // Move the pointer to the file we just created
         ged!(mut &editor).next();
     }
-    // Reset the pointer back to the first document
-    let current_ptr = ged!(mut &editor).ptr.clone();
-    ged!(mut &editor).files.move_to(current_ptr, 0);
-
-    // Handle stdin if applicable
-    if let Some(stdin) = stdin {
-        let mut holder = ged!(mut &editor);
-        holder.blank()?;
-        let current_ptr = holder.ptr.clone();
-        let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
-        *current = tabs.len() - 1;
-        let file = &mut tabs[*current];
-        let doc = &mut file.doc;
-        doc.edit_text(0..doc.file.len_chars(), &stdin, 0);
-        doc.load_to(doc.size.h);
-        file.highlighter.run(&doc.lines);
-        if cli.flags.read_only {
-            doc.info.read_only = true;
-            doc.mark_saved();
-        }
-    }
-
-    // Create a blank document if none are opened
-    let scratch = ged!(&editor).files.len() == 0;
-    ged!(mut &editor).new_if_empty()?;
+    let scratch = ged!(&editor).files.len() == 0 && stdin.is_none();
+    initialise_buffers(&mut ged!(mut &editor), cli, stdin)?;
     if let Some(folder) = folders.first() {
         let path = std::path::Path::new(&cwd).join(folder);
         let mut holder = ged!(mut &editor);
@@ -364,6 +328,55 @@ fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
         },
         result => fatal_error(&format!("Error opening file '{name}': {result:?}")),
     }
+}
+
+/// Apply startup options to actual tabs, since duplicate paths share a tab.
+fn initialise_buffers(
+    editor: &mut Editor,
+    cli: &CommandLineInterface,
+    stdin: Option<String>,
+) -> Result<()> {
+    let kind = cli.file_type.as_ref().map(|name| {
+        config!(editor.config, document)
+            .file_types
+            .get_name(name)
+            .unwrap_or_else(|| {
+                eprintln!("ox: Invalid file type: {name}");
+                std::process::exit(2);
+            })
+    });
+    if let Some(text) = stdin {
+        editor.new_document()?;
+        if let Some(file) = editor.files.get_mut(&editor.ptr) {
+            let doc = &mut file.doc;
+            doc.edit_text(0..doc.file.len_chars(), &text, 0);
+            doc.load_to(doc.size.h);
+            if kind.is_none() {
+                file.highlighter.run(&doc.lines);
+            }
+            if cli.flags.read_only {
+                doc.mark_saved();
+            }
+        }
+    } else {
+        editor.files.move_to(editor.ptr.clone(), 0);
+    }
+    let read_only = cli.flags.read_only && editor.files.len() != 0;
+    editor.new_if_empty()?;
+    if let Some((tabs, _)) = editor.files.get_atom_mut(&editor.ptr) {
+        let tab_width = config!(editor.config, document).tab_width;
+        for file in tabs {
+            if read_only {
+                file.doc.info.read_only = true;
+            }
+            if let Some(kind) = &kind {
+                file.highlighter = kind.get_highlighter(&editor.config, tab_width);
+                file.highlighter.run(&file.doc.lines);
+                file.file_type = Some(kind.clone());
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Run a command in the editor

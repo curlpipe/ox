@@ -219,11 +219,6 @@ impl Editor {
             .map(|file| &mut file.doc)
     }
 
-    /// Returns a document at a certain index
-    pub fn get_doc(&mut self, idx: usize) -> &mut Document {
-        &mut self.files.get_atom_mut(&self.ptr).unwrap().0[idx].doc
-    }
-
     /// Load the configuration values
     pub fn load_config(&mut self, path: &str, lua: &Lua) -> Option<LuaError> {
         let source = Config::get_user_provided_config(path);

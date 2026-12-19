@@ -36,7 +36,7 @@ unicode-segmentation = "1"
 alinio = "0.2.1"
 base64 = "0.23.1"
 crossterm = "0.29.0"
-jargon-args = "0.2.7"
+jargon-args-ng = "0.4.1"
 kaolinite = { path = "./kaolinite" }
 mlua = { version = "0.12", features = ["lua54", "vendored"] }
 error_set = "0.9"
