@@ -6,20 +6,16 @@ use crate::ui::{size, Feedback, Terminal};
 use crossterm::event::{
     Event as CEvent, KeyCode as KCode, KeyModifiers as KMod, MouseEvent, MouseEventKind,
 };
-use kaolinite::event::{Error as KError, Event};
-use kaolinite::utils::{file_or_dir, get_absolute_path, get_file_name};
+use kaolinite::event::Event;
 use kaolinite::{Document, Loc};
 use mlua::{Error as LuaError, FromLua, Lua, Value};
-use std::env;
-use std::io::ErrorKind;
-use std::path::Path;
 use std::time::Instant;
 use synoptic::Highlighter;
 
 mod cursor;
 mod documents;
 mod editing;
-mod filetree;
+mod filesystem;
 mod filetypes;
 mod interface;
 mod macros;
@@ -28,7 +24,6 @@ mod scanning;
 
 pub use cursor::{allowed_by_multi_cursor, handle_multiple_cursors};
 pub use documents::{FileContainer, FileLayout};
-pub use filetree::{FTParts, FileTree};
 pub use filetypes::{FileType, FileTypes};
 pub use interface::RenderCache;
 pub use macros::{DocumentMouse, MacroMan};
@@ -73,27 +68,6 @@ pub struct Editor {
     pub splits: crate::splits::Splits,
     /// Project directory shared by search and the file tree.
     project_root: Option<String>,
-    /// For storing the current file tree value
-    pub file_tree: Option<FileTree>,
-    /// The selected file in the file tree
-    pub file_tree_selection: Option<String>,
-    /// For caching a pointer to go back to when in a file tree
-    pub old_ptr: Vec<usize>,
-}
-
-fn detect_root(dir: &Path) -> &Path {
-    // Prefer the nearest repository or build manifest, including nested packages.
-    let markers = [
-        ".git", "Cargo.toml", "package.json", "pyproject.toml", "go.mod",
-        "pom.xml", "build.gradle", "CMakeLists.txt", "Makefile",
-    ];
-    if let Some(root) = dir.ancestors().find(|p| markers.iter().any(|m| p.join(m).exists())) {
-        return root;
-    }
-    let common = ["src", "lib", "bin", "build", "dist", "tests", "test", "include", "out", "target"];
-    dir.ancestors()
-        .find(|p| p.file_name().and_then(|s| s.to_str()).is_some_and(|s| !common.contains(&s)))
-        .unwrap_or(dir)
 }
 
 impl Editor {
@@ -120,9 +94,6 @@ impl Editor {
             render_cache: RenderCache::default(),
             splits: Default::default(),
             project_root: None,
-            file_tree: None,
-            file_tree_selection: None,
-            old_ptr: vec![],
         })
     }
 
@@ -158,7 +129,6 @@ impl Editor {
 
     pub fn open_pane(&mut self, edge: crate::ui::Edge, pane: FileLayout) {
         self.files.split(&mut self.ptr, edge, pane);
-        self.cache_old_ptr(&self.ptr.clone());
     }
 
     /// Create a new document and move to it
@@ -186,236 +156,6 @@ impl Editor {
         Ok(())
     }
 
-    /// The first named document sets the root until the user chooses another folder.
-    fn detect_project(&mut self, file: &str) {
-        if self.project_root.is_none() {
-            self.project_root = Path::new(file).parent().map(|dir| {
-                detect_root(dir).to_string_lossy().into_owned()
-            });
-        }
-    }
-
-    fn project_root(&self) -> Result<String> {
-        self.project_root.clone().or_else(kaolinite::utils::get_cwd).ok_or(OxError::InvalidPath)
-    }
-
-    /// Explicit folder selection takes precedence over automatic detection.
-    pub fn open_project(&mut self, folder: &str) -> Result<()> {
-        self.project_root = Some(self.open_file_tree(folder)?);
-        self.greet = false;
-        Ok(())
-    }
-
-    /// Function to open a document into the editor
-    pub fn open(&mut self, file_name: &str) -> Result<()> {
-        let file = self.open_fc(file_name)?;
-        if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
-            // Atom already exists
-            files.insert((*ptr + 1).min(files.len()), file);
-        } else {
-            // Atom ought to be created
-            self.files = FileLayout::Atom(vec![file], 0);
-        }
-        Ok(())
-    }
-
-    /// Function to create a file container
-    pub fn open_fc(&mut self, file_name: &str) -> Result<FileContainer> {
-        // Reject the opening of directories
-        if file_or_dir(file_name) != "file" {
-            return Err(OxError::Kaolinite(KError::Io(std::io::Error::new(
-                std::io::ErrorKind::IsADirectory,
-                "This is a directory, not a file",
-            ))));
-        }
-        // Check if a file is already opened
-        if let Some((idx, ptr)) =
-            self.already_open(&get_absolute_path(file_name).unwrap_or_default())
-        {
-            // Move to existing file
-            self.ptr.clone_from(&idx);
-            self.files.move_to(idx, ptr);
-            // Send out error message
-            let file = get_file_name(file_name).unwrap_or_default();
-            return Err(OxError::AlreadyOpen { file });
-        }
-        let mut size = size()?;
-        size.h = size.h.saturating_sub(1 + self.push_down);
-        let mut doc = Document::open(size, file_name)?;
-        if let Some(path) = &doc.file_name {
-            self.detect_project(path);
-        }
-        // Collect various data from the document
-        let tab_width = config!(self.config, document).tab_width;
-        doc.set_tab_width(tab_width);
-        doc.load_to(size.h);
-        let file_type = config!(self.config, document).file_types.identify(&mut doc);
-        // Update in the syntax highlighter
-        let mut highlighter = file_type.as_ref().map_or_else(
-            || Highlighter::new(tab_width),
-            |t| t.get_highlighter(&self.config, tab_width),
-        );
-        highlighter.run(&doc.lines);
-        // Add in the file
-        let file = FileContainer {
-            doc,
-            highlighter,
-            file_type,
-        };
-        Ok(file)
-    }
-
-    // Both tree clicks and search results should reuse an existing tab.
-    fn focus_file(&mut self, name: &str) -> Result<()> {
-        let ptr = self.ptr.clone();
-        if matches!(self.files.get_raw(&ptr), Some(FileLayout::FileTree)) {
-            self.ptr.clone_from(&self.old_ptr);
-            self.ptr.insert(0, 1);
-        }
-        match self.open(name) {
-            Ok(()) => self.next(),
-            Err(OxError::AlreadyOpen { .. }) => (),
-            Err(err) => {
-                self.ptr = ptr;
-                return Err(err);
-            }
-        }
-        self.update_cwd();
-        Ok(())
-    }
-
-    /// Function to ask the user for a file to open
-    pub fn open_document(&mut self) -> Result<()> {
-        let path = self.path_prompt()?;
-        if Path::new(&path).is_dir() {
-            return self.open_project(&path);
-        }
-        self.focus_file(&path)
-    }
-
-    /// Function to try opening a document, and if it doesn't exist, create it
-    pub fn open_or_new(&mut self, file_name: String) -> Result<()> {
-        let file = self.open(&file_name);
-        if let Err(OxError::Kaolinite(KError::Io(ref os))) = file {
-            if os.kind() == ErrorKind::NotFound || os.kind() == ErrorKind::IsADirectory {
-                // Create a new document if not found
-                self.blank()?;
-                let file_name = std::path::absolute(file_name)?.to_string_lossy().into_owned();
-                self.detect_project(&file_name);
-                if let Some((files, _)) = self.files.get_atom_mut(&self.ptr) {
-                    let file = files.last_mut().unwrap();
-                    file.doc.file_name = Some(file_name);
-                    // Work out information for the document
-                    let tab_width = config!(self.config, document).tab_width;
-                    let file_type = config!(self.config, document)
-                        .file_types
-                        .identify(&mut file.doc);
-                    // Set up the document
-                    file.doc.set_tab_width(tab_width);
-                    // Attach the correct highlighter
-                    let highlighter = file_type.clone().map_or(Highlighter::new(tab_width), |t| {
-                        t.get_highlighter(&self.config, tab_width)
-                    });
-                    file.highlighter = highlighter;
-                    file.highlighter.run(&file.doc.lines);
-                    file.file_type = file_type;
-                }
-                Ok(())
-            } else {
-                file
-            }
-        } else {
-            file
-        }
-    }
-
-    /// Determine if a file is already open
-    pub fn already_open(&mut self, abs_path: &str) -> Option<(Vec<usize>, usize)> {
-        self.files.find(abs_path)
-    }
-
-    /// save the document to the disk
-    pub fn save(&mut self) -> Result<()> {
-        if let Some(doc) = self.try_doc_mut() {
-            if doc.file_name.is_none() && !doc.info.read_only {
-                return self.save_as();
-            }
-            // Perform the save
-            doc.save()?;
-            // All done
-            self.feedback = Feedback::Info("Document saved successfully".to_string());
-        }
-        Ok(())
-    }
-
-    /// save the document to the disk at a specified path
-    pub fn save_as(&mut self) -> Result<()> {
-        if self.try_doc().is_some() {
-            let file_name = self.prompt("Save as")?;
-            let doc = self.try_doc().unwrap();
-            let unnamed = doc.file_name.is_none();
-            doc.save_new(&file_name)?;
-            let switch = if unnamed {
-                true
-            } else {
-                match self.prompt("File saved. Continue editing the new file? [y/N]") {
-                    Ok(answer) => answer.trim().eq_ignore_ascii_case("y")
-                        || answer.trim().eq_ignore_ascii_case("yes"),
-                    Err(OxError::Cancelled) => false,
-                    Err(err) => return Err(err),
-                }
-            };
-            if switch {
-                let path = get_absolute_path(&file_name).ok_or(OxError::InvalidPath)?;
-                self.detect_project(&path);
-                let tab_width = config!(self.config, document).tab_width;
-                if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
-                    let file = files.get_mut(*ptr).unwrap();
-                    // Set the file name
-                    file.doc.file_name = Some(path);
-                    // Update the file type
-                    file.file_type = config!(self.config, document)
-                        .file_types
-                        .identify(&mut file.doc);
-                    // Reattach an appropriate highlighter
-                    let highlighter = file
-                        .file_type
-                        .clone()
-                        .map_or(Highlighter::new(tab_width), |t| {
-                            t.get_highlighter(&self.config, tab_width)
-                        });
-                    file.highlighter = highlighter;
-                    file.highlighter.run(&file.doc.lines);
-                    // Set up to date with disk
-                    file.doc.mark_saved();
-                }
-                self.update_cwd();
-            }
-            // Commit events to event manager (for undo / redo)
-            self.try_doc_mut().unwrap().commit();
-            // All done
-            self.feedback = Feedback::Info(format!("Document saved as {file_name} successfully"));
-        }
-        Ok(())
-    }
-
-    /// Save all the open documents to the disk
-    pub fn save_all(&mut self) -> Result<()> {
-        let mut first_error = None;
-        self.files.for_each_file_mut(&mut |file| {
-            if !file.doc.info.read_only {
-                if let Err(err) = file.doc.save() {
-                    first_error.get_or_insert(err);
-                }
-            }
-        });
-        if let Some(err) = first_error {
-            return Err(err.into());
-        }
-        self.feedback = Feedback::Info("Saved documents".to_string());
-        Ok(())
-    }
-
     /// Quit the editor
     pub fn quit(&mut self) -> Result<()> {
         match self.files.get_raw(&self.ptr) {
@@ -438,7 +178,7 @@ impl Editor {
         // A plugin may keep running after the last document closes.
         self.active = !matches!(
             self.files,
-            FileLayout::None | FileLayout::FileTree | FileLayout::Terminal(_)
+            FileLayout::None | FileLayout::Terminal(_)
         );
         if !self.active {
             self.splits.promote_last();
@@ -463,18 +203,6 @@ impl Editor {
             if *ptr != 0 {
                 *ptr = ptr.saturating_sub(1);
                 self.update_cwd();
-            }
-        }
-    }
-
-    /// Updates the current working directory of the editor
-    pub fn update_cwd(&self) {
-        if let Some(doc) = self.try_doc() {
-            if let Some(name) = &doc.file_name {
-                let file = Path::new(&name);
-                if let Some(cwd) = file.parent() {
-                    let _ = env::set_current_dir(cwd);
-                }
             }
         }
     }
@@ -562,20 +290,6 @@ impl Editor {
     /// Handle key event
     pub fn handle_key_event(&mut self, modifiers: KMod, code: KCode) -> Result<()> {
         match self.files.get_raw_mut(&self.ptr) {
-            // File tree key behaviour
-            Some(FileLayout::FileTree) => match (modifiers, code) {
-                (KMod::NONE, KCode::Up) => self.file_tree_select_up(),
-                (KMod::NONE, KCode::Down) => self.file_tree_select_down(),
-                (KMod::NONE, KCode::Enter) => self.file_tree_open_node()?,
-                (KMod::CONTROL, KCode::Up) => self.file_tree_move_to_top(),
-                (KMod::CONTROL, KCode::Down) => self.file_tree_move_to_bottom(),
-                (KMod::CONTROL, KCode::Enter) => self.file_tree_move_into(),
-                (KMod::NONE, KCode::Char('n')) => self.file_tree_new()?,
-                (KMod::NONE, KCode::Char('d')) => self.file_tree_delete()?,
-                (KMod::NONE, KCode::Char('m')) => self.file_tree_move()?,
-                (KMod::NONE, KCode::Char('c')) => self.file_tree_copy()?,
-                _ => (),
-            },
             // Terminal behaviour
             #[cfg(not(target_os = "windows"))]
             Some(FileLayout::Terminal(term)) => match (modifiers, code) {

@@ -31,9 +31,25 @@ macro_rules! palette {
                         Ok(())
                     });
                 )*
+                legacy_file_tree_fields(fields);
             }
         }
     };
+}
+
+// Legacy colors.file_tree_* names share the plugin's theme table.
+fn legacy_file_tree_fields<F: LuaUserDataFields<Colors>>(fields: &mut F) {
+    fn theme(lua: &Lua) -> LuaResult<LuaTable> {
+        lua.globals().get::<LuaTable>("file_tree")?.get("theme")
+    }
+    for key in [
+        "fg", "bg", "selection_fg", "selection_bg", "red", "orange", "yellow",
+        "green", "lightblue", "darkblue", "purple", "pink", "brown", "grey",
+    ] {
+        let name = format!("file_tree_{key}");
+        fields.add_field_method_get(&name, move |lua, _| theme(lua)?.get::<LuaValue>(key));
+        fields.add_field_method_set(name, move |lua, _, value: LuaValue| theme(lua)?.set(key, value));
+    }
 }
 
 palette! {
@@ -66,21 +82,6 @@ palette! {
     selection_fg: Color::Rgb(255, 255, 255),
     selection_bg: Color::Rgb(59, 59, 130),
 
-    file_tree_bg: Color::Rgb(41, 41, 61),
-    file_tree_fg: Color::Rgb(255, 255, 255),
-    file_tree_selection_bg: Color::Rgb(59, 59, 130),
-    file_tree_selection_fg: Color::Rgb(255, 255, 255),
-
-    file_tree_red: Color::Rgb(240, 56, 36),
-    file_tree_orange: Color::Rgb(240, 107, 36),
-    file_tree_yellow: Color::Rgb(240, 236, 36),
-    file_tree_green: Color::Rgb(35, 240, 144),
-    file_tree_lightblue: Color::Rgb(36, 219, 240),
-    file_tree_darkblue: Color::Rgb(36, 117, 240),
-    file_tree_purple: Color::Rgb(104, 36, 240),
-    file_tree_pink: Color::Rgb(206, 36, 240),
-    file_tree_brown: Color::Rgb(158, 94, 94),
-    file_tree_grey: Color::Rgb(150, 144, 201),
 }
 
 // Retain the original representation for Lua reads, even when the terminal

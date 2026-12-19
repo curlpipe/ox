@@ -1,6 +1,6 @@
 /// Functions for rendering the UI
 use crate::config::SyntaxHighlighting as SH;
-use crate::editor::{FTParts, FileContainer, FileLayout};
+use crate::editor::{FileContainer, FileLayout};
 use crate::error::{OxError, Result};
 use crate::events::wait_for_event_hog;
 use crate::ui::{key_event, size, Feedback};
@@ -30,9 +30,6 @@ pub struct RenderCache {
     pub help_message: Vec<(bool, String)>,
     pub help_message_width: usize,
     pub help_message_span: Range<usize>,
-    pub file_tree: FTParts,
-    pub file_tree_selection: Option<usize>,
-    pub file_tree_offset: usize,
     pub term_cursor: Option<Loc>,
     syntax_colors: HashMap<String, Fg>,
     #[cfg(not(target_os = "windows"))]
@@ -74,26 +71,6 @@ impl Editor {
         let help_start = (size.h / 2).saturating_sub(help_length / 2) + 1;
         let help_end = help_start + help_length;
         self.render_cache.help_message_span = help_start..help_end + 1;
-        // Calculate file tree display representation
-        let fts = &config!(self.config, document).file_types;
-        let ft_config = &config!(self.config, file_tree);
-        if let Some(file_tree) = self.file_tree.as_ref() {
-            let (files, sel) = file_tree.display(
-                self.file_tree_selection.as_deref().unwrap_or_default(),
-                fts,
-                ft_config,
-            );
-            self.render_cache.file_tree = files;
-            self.render_cache.file_tree_selection = sel;
-            if let Some(selected) = sel {
-                let offset = &mut self.render_cache.file_tree_offset;
-                *offset = (*offset).min(selected);
-                let height = self.render_cache.span.iter()
-                    .find(|(ptr, _)| matches!(self.files.get_raw(ptr), Some(FileLayout::FileTree)))
-                    .map_or(size.h, |(_, area)| area.h as usize);
-                *offset = (*offset).max(selected.saturating_add(1).saturating_sub(height.max(1)));
-            }
-        }
         // Clear the terminal cursor position
         self.render_cache.term_cursor = None;
         Ok(())
@@ -121,7 +98,6 @@ impl Editor {
             let row = y - bounds.y as usize;
             let (w, h) = (bounds.w as usize, bounds.h as usize);
             let text = match self.files.get_raw(&path) {
-                Some(FileLayout::FileTree) => self.render_file_tree(row, w)?,
                 Some(FileLayout::Terminal(_)) => self.render_terminal(&path, row, w, h)?,
                 _ if row == 0 && config!(self.config, tab_line).enabled => self.render_tab_line(&path, lua, w)?,
                 _ if row + 1 == h => self.render_status_line(&path, lua, w)?,
@@ -548,62 +524,6 @@ impl Editor {
         }
         // Output
         Ok(content)
-    }
-
-    /// Render a line in the file tree
-    #[allow(clippy::similar_names)]
-    fn render_file_tree(&mut self, y: usize, length: usize) -> Result<String> {
-        let y = y + self.render_cache.file_tree_offset;
-        let selected = self.render_cache.file_tree_selection == Some(y);
-        let ft_bg = Bg(config!(self.config, colors).file_tree_bg.to_color()?);
-        let ft_fg = Fg(config!(self.config, colors).file_tree_fg.to_color()?);
-        let ft_selection_bg = Bg(config!(self.config, colors)
-            .file_tree_selection_bg
-            .to_color()?);
-        let ft_selection_fg = Fg(config!(self.config, colors)
-            .file_tree_selection_fg
-            .to_color()?);
-        let ft_colors = config!(self.config, colors);
-        // Perform the rendering
-        let mut total_length = 0;
-        let line = self.render_cache.file_tree.get(y);
-        let mut line = if let Some((padding, icon, icon_colour, name)) = line {
-            total_length = padding * 2 + width(icon, 4) + width(name, 4);
-            if let (Some(colour), false) = (icon_colour, selected) {
-                let colour = Fg(match colour.as_str() {
-                    "red" => ft_colors.file_tree_red.to_color()?,
-                    "orange" => ft_colors.file_tree_orange.to_color()?,
-                    "yellow" => ft_colors.file_tree_yellow.to_color()?,
-                    "green" => ft_colors.file_tree_green.to_color()?,
-                    "lightblue" => ft_colors.file_tree_lightblue.to_color()?,
-                    "darkblue" => ft_colors.file_tree_darkblue.to_color()?,
-                    "purple" => ft_colors.file_tree_purple.to_color()?,
-                    "pink" => ft_colors.file_tree_pink.to_color()?,
-                    "brown" => ft_colors.file_tree_brown.to_color()?,
-                    "grey" => ft_colors.file_tree_grey.to_color()?,
-                    _ => Color::White,
-                });
-                format!("{}{colour}{icon}{ft_fg}{name}", "  ".repeat(*padding))
-            } else {
-                format!("{}{icon}{name}", "  ".repeat(*padding))
-            }
-        } else {
-            String::new()
-        };
-        while total_length > length {
-            if let Some(ch) = line.pop() {
-                total_length -= width_char(&ch, 4);
-            } else {
-                break;
-            }
-        }
-        line += &" ".repeat(length.saturating_sub(total_length));
-        // Return result
-        if selected {
-            Ok(format!("{ft_selection_bg}{ft_selection_fg}{line}"))
-        } else {
-            Ok(format!("{ft_bg}{ft_fg}{line}"))
-        }
     }
 
     /// Render the line of a terminal

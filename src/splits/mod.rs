@@ -1,7 +1,6 @@
 //! Retained plugin splits. All coordinates are absolute terminal cells.
 use crate::{
     Editor, Feedback, config,
-    editor::FileLayout,
     ui::{Edge, Rect},
 };
 use crossterm::style::Color;
@@ -35,7 +34,9 @@ struct Split {
     id: String,
     serial: u64,
     edge: Option<Edge>, // None covers the full editor.
-    fraction: f64,
+    size: Length,
+    close_on_empty: bool,
+    resize: Option<(i64, i64, Function)>,
     min_w: i64,
     min_h: i64,
     bg: Option<Color>,
@@ -89,7 +90,21 @@ enum Length {
     Percent(f64),
 }
 
+impl Default for Length {
+    fn default() -> Self {
+        Self::Cells(0)
+    }
+}
+
 impl Length {
+    // Positions include both endpoints. Sizes count cells and round down.
+    fn position(self, axis: i64) -> i64 {
+        match self {
+            Self::Cells(n) => n,
+            Self::Percent(p) => ((axis - 1) as f64 * p / 100.0).round() as i64,
+        }
+    }
+
     fn resolve(self, axis: i64) -> i64 {
         match self {
             Self::Cells(n) => n,
@@ -100,8 +115,8 @@ impl Length {
 
 #[derive(Default, Clone)]
 struct Style {
-    x: Option<f64>,
-    y: Option<f64>,
+    x: Option<Length>,
+    y: Option<Length>,
     anchor: Option<String>,
     width: Option<Length>,
     height: Option<Length>,
@@ -244,7 +259,13 @@ impl Split {
         let horizontal = edge.horizontal();
         let first = edge.first();
         let available = rest.axis(horizontal);
-        let length = (available as f64 * self.fraction).floor() as i64;
+        let length = if let Length::Cells(cells) = self.size {
+            // Reserve the document minimum and one separator before sizing a sidebar.
+            let minimum = if horizontal { min.w } else { min.h };
+            cells.min(available - minimum as i64 - 1).max(0)
+        } else {
+            self.size.resolve(available)
+        };
         let first_length = if first {
             length
         } else {
@@ -318,8 +339,8 @@ impl Split {
                     b.w = b.w.min(slot.w);
                     b.h = b.h.min(slot.h);
                 } else {
-                    b.x += ((slot.w - 1) as f64 * s.x.unwrap_or_default()).round() as i64;
-                    b.y += ((slot.h - 1) as f64 * s.y.unwrap_or_default()).round() as i64;
+                    b.x += s.x.unwrap_or_default().position(slot.w);
+                    b.y += s.y.unwrap_or_default().position(slot.h);
                     let anchor = s.anchor.as_deref().unwrap_or("top_left");
                     if anchor.ends_with("right") {
                         b.x -= b.w - 1;
@@ -421,6 +442,26 @@ impl Split {
     }
 }
 
+// Call Lua outside the render borrow so handlers can safely update widgets.
+pub fn notify_resize(owner: &AnyUserData) {
+    let mut callbacks = Vec::new();
+    for p in &mut crate::ged!(mut owner).splits.list {
+        let area = p.area.get();
+        if let Some((w, h, callback)) = &mut p.resize
+            && (*w, *h) != (area.w, area.h)
+        {
+            (*w, *h) = (area.w, area.h);
+            callbacks.push((p.serial, callback.clone(), (*w, *h)));
+        }
+    }
+    for (id, callback, size) in callbacks {
+        if crate::ged!(owner).splits.list.iter().any(|p| p.serial == id) {
+            let result = callback.call::<()>(size);
+            crate::handle_lua_error("split resize", result, &mut crate::ged!(mut owner).feedback);
+        }
+    }
+}
+
 impl Splits {
     // Publish every split's dimensions before Lua direction callbacks run.
     // A hidden split takes no space, so later splits can still fit.
@@ -452,6 +493,8 @@ impl Splits {
 
     // With no document left, give the remaining plugin the whole workspace.
     pub fn promote_last(&mut self) {
+        self.list.retain(|p| !p.close_on_empty);
+        self.active = None;
         if let Some(p) = self.list.last_mut() {
             p.edge = None;
             self.active = Some(p.serial);
@@ -463,6 +506,10 @@ impl Splits {
         if self.active == Some(id) {
             self.active = None;
         }
+    }
+
+    pub fn focus_editor(&mut self) {
+        self.active = None;
     }
 
     pub fn active(&self) -> bool {
@@ -589,12 +636,6 @@ impl Editor {
             Some((_, Target::File(path))) => {
                 let path = path.clone();
                 self.splits.active = None;
-                // Returning from the file tree should restore the previous file.
-                if matches!(self.files.get_raw(&path), Some(FileLayout::FileTree)) {
-                    self.cache_old_ptr(&self.ptr.clone());
-                } else {
-                    self.cache_old_ptr(&path);
-                }
                 self.ptr = path;
                 self.update_cwd();
             }

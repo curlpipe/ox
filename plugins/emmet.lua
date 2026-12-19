@@ -1,5 +1,5 @@
 --[[
-Emmet v0.5
+Emmet v0.6
 
 Implementation of Emmet for Ox for rapid web development
 ]]--
@@ -118,10 +118,7 @@ print(expansion)
 ]]
 
 -- Write the emmet script if not already there
-if not file_exists(plugin_path .. "/oxemmet.py") then
-    local file = io.open(plugin_path .. "/oxemmet.py", "w")
-    if file then
-        file:write(emmet_expand)
-        file:close()
-    end
+local script = plugin_path .. path_sep .. "oxemmet.py"
+if not editor:file_exists(script) then
+    editor:write_file(script, emmet_expand)
 end

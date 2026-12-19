@@ -40,29 +40,23 @@ fn dimension(v: &Value, min: i64) -> Result<i64> {
     }
 }
 
-fn length(v: &Value) -> Result<Length> {
+fn length(v: &Value, min: i64) -> Result<Length> {
     if let Value::String(_) = v {
         let s = string(v)?;
         if let Some(number) = s.strip_suffix('%')
             && let Ok(percent) = number.parse::<f64>()
-            && percent > 0.0
+            && (percent > 0.0 || (min == 0 && percent == 0.0))
             && percent <= 100.0
         {
             return Ok(Length::Percent(percent));
         }
-        return Err(Error::runtime(
-            "expected a percentage greater than 0% and at most 100%",
-        ));
+        return Err(Error::runtime(if min == 0 {
+            "expected a position from 0% to 100%"
+        } else {
+            "expected a percentage greater than 0% and at most 100%"
+        }));
     }
-    dimension(v, 1).map(Length::Cells)
-}
-
-fn fraction(v: &Value) -> Result<f64> {
-    match v {
-        Value::Number(n) if (0.0..=1.0).contains(n) => Ok(*n),
-        Value::Integer(n @ 0..=1) => Ok(*n as f64),
-        _ => Err(Error::runtime("expected number between 0 and 1")),
-    }
+    dimension(v, min).map(Length::Cells)
 }
 
 impl Theme {
@@ -116,6 +110,7 @@ fn bind_keys(
         match name.as_str() {
             "" => Err(Error::runtime("empty key")),
             "space" => Ok(" ".into()),
+            "ctrl_space" => Ok("ctrl_ ".into()),
             _ => Ok(name),
         }
     })
@@ -152,6 +147,12 @@ fn bind(
 
 impl UserData for Ui {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        // A configuration reload replaces Lua variables but keeps live splits.
+        m.add_method("get", |lua, _, id: String| {
+            let owner = editor(lua)?;
+            let e = owner.borrow::<Editor>()?;
+            Ok(e.splits.list.iter().find(|p| p.id == id).map(Handle::new))
+        });
         m.add_method("open", |lua, _, options: Table| {
             for item in options.clone().pairs::<Value, Value>() {
                 choice(
@@ -160,6 +161,7 @@ impl UserData for Ui {
                         "id",
                         "open_to",
                         "size",
+                        "close_on_empty",
                         "min_width",
                         "min_height",
                         "bg",
@@ -169,21 +171,17 @@ impl UserData for Ui {
             }
             let id = string(&options.raw_get("id")?)?;
             let name = string(&options.raw_get("open_to")?)?;
-            let (edge, fraction) = if name == "full" {
+            let (edge, size) = if name == "full" {
                 if !options.raw_get::<Value>("size")?.is_nil() {
                     return Err(Error::runtime("omit size for a full-screen split"));
                 }
-                (None, 1.0)
+                (None, Length::Percent(100.0))
             } else {
                 let (_, edge) = Edge::ALL
                     .into_iter()
                     .find(|(key, _)| *key == name)
                     .ok_or_else(|| Error::runtime("expected left, right, up, down or full"))?;
-                let size = fraction(&options.raw_get("size")?)?;
-                if size <= 0. || size >= 1. {
-                    return Err(Error::runtime("size must be strictly between 0 and 1"));
-                }
-                (Some(edge), size)
+                (Some(edge), length(&options.raw_get("size")?, 1)?)
             };
             let min_w = dimension(&options.raw_get("min_width")?, 1)?;
             let min_h = dimension(&options.raw_get("min_height")?, 1)?;
@@ -213,7 +211,12 @@ impl UserData for Ui {
                 id,
                 serial,
                 edge,
-                fraction,
+                size,
+                close_on_empty: match options.raw_get("close_on_empty")? {
+                    Value::Nil => false,
+                    Value::Boolean(value) => value,
+                    _ => return Err(Error::runtime("close_on_empty must be a boolean")),
+                },
                 min_w,
                 min_h,
                 bg: bg.or(theme.background),
@@ -238,7 +241,7 @@ impl UserData for Ui {
             e.render_cache.editor_area = remaining;
             p.area.set(area);
             p.separator = separator;
-            let handle = Handle(serial, Rc::downgrade(&p.area));
+            let handle = Handle::new(&p);
             e.splits.screen = Some(screen);
             e.splits.next += 1;
             e.splits.list.push(p);
@@ -251,6 +254,10 @@ impl UserData for Ui {
 }
 
 impl Handle {
+    fn new(split: &Split) -> Self {
+        Self(split.serial, Rc::downgrade(&split.area))
+    }
+
     fn area(&self) -> Result<Rect> {
         self.1
             .upgrade()
@@ -326,6 +333,14 @@ impl Handle {
 
 impl UserData for Handle {
     fn add_methods<M: UserDataMethods<Self>>(m: &mut M) {
+        m.add_method("is_open", |_, h, ()| Ok(h.1.upgrade().is_some()));
+        m.add_method("on_resize", |lua, h, f: Option<Function>| {
+            h.with(lua, false, |p| {
+                let area = p.area.get();
+                p.resize = f.map(|f| (area.w, area.h, f));
+                Ok(())
+            })
+        });
         m.add_method("width", |_, h, ()| Ok(h.area()?.w));
         m.add_method("height", |_, h, ()| Ok(h.area()?.h));
         m.add_method("close", |lua, h, ()| {
@@ -418,8 +433,8 @@ impl Style {
         match key {
             "padding" if container => self.padding = dimension(&v, 0)?,
             "gap" if container => self.gap = dimension(&v, 0)?,
-            "row_height" if container => self.row_height = Some(length(&v)?),
-            "column_width" if container => self.column_width = Some(length(&v)?),
+            "row_height" if container => self.row_height = Some(length(&v, 1)?),
+            "column_width" if container => self.column_width = Some(length(&v, 1)?),
             "overflow" if kind == Kind::Text => {
                 self.wrap = choice(&v, &["truncate", "wrap"])? == "wrap";
             }
@@ -442,8 +457,8 @@ impl Style {
                 self.placeholder_fg = Some(OxColor::widget(v)?)
             }
             "placeholder" if kind == Kind::Input => self.placeholder = clean(&string(&v)?, false),
-            "x" if !container && !nested => self.x = Some(fraction(&v)?),
-            "y" if !container && !nested => self.y = Some(fraction(&v)?),
+            "x" if !container && !nested => self.x = Some(length(&v, 0)?),
+            "y" if !container && !nested => self.y = Some(length(&v, 0)?),
             "anchor" if !container && !nested => {
                 self.anchor = Some(choice(
                     &v,
@@ -456,8 +471,8 @@ impl Style {
                     ],
                 )?)
             }
-            "width" => self.width = Some(length(&v)?),
-            "height" => self.height = Some(length(&v)?),
+            "width" => self.width = Some(length(&v, 1)?),
+            "height" => self.height = Some(length(&v, 1)?),
             "border" if !container => {
                 self.border = choice(&v, &["none", "ascii", "pipe", "colour"])?
             }

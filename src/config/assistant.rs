@@ -29,6 +29,7 @@ const PLUGINS: &[(&str, &str)] = &[
     ("autoindent", "Indents new lines automatically"),
     ("pairs", "Closes brackets and quotes"),
     ("quickcomment", "Comments or uncomments lines"),
+    ("file_tree", "Browses and manages project files"),
     ("emmet", "Expands shortcuts into HTML"),
     ("live_html", "Previews HTML as you edit"),
     ("discord_rpc", "Shows Ox activity on Discord"),
@@ -46,10 +47,20 @@ enum Kind {
     Choice,
     Number,
     Plugins,
+    Sections,
     Review,
     Finish,
 }
-use Kind::{Choice, Finish, Number, Plugins, Review, Start, Theme};
+use Kind::{Choice, Finish, Number, Plugins, Review, Sections, Start, Theme};
+
+// The short descriptions also fit below the menu on narrow terminals.
+const SECTIONS: &[(&str, &str)] = &[
+    ("Indentation", "Tabs or spaces and columns per indent"),
+    ("UI layout", "Lines, tabs, wrap, welcome, file tree"),
+    ("Mouse and scrolling", "Mouse support and lines per scroll"),
+    ("Icons", "Nerd Font and language icons"),
+    ("Done", "Review the configuration before saving"),
+];
 
 enum Action {
     Select(usize),
@@ -62,6 +73,7 @@ struct Prompt {
     title: &'static str,
     kind: Kind,
     choices: Vec<String>,
+    checked: Vec<bool>,
     index: usize,
 }
 
@@ -71,6 +83,10 @@ impl Prompt {
             title,
             kind,
             choices: labels.iter().map(ToString::to_string).collect(),
+            checked: match kind {
+                Plugins => labels.iter().map(|name| builtin(name)).collect(),
+                _ => Vec::new(),
+            },
             index: 0,
         }
     }
@@ -84,10 +100,25 @@ impl Prompt {
         Self {
             title,
             kind: Number,
+            checked: Vec::new(),
             choices: (min..=max).map(|i| i.to_string()).collect(),
             index: default - min,
         }
     }
+    fn selected(&self) -> Vec<&str> {
+        self.choices.iter().zip(&self.checked)
+            .filter_map(|(name, checked)| checked.then_some(name.as_str()))
+            .collect()
+    }
+
+    fn label(&self, i: usize) -> String {
+        let name = &self.choices[i];
+        let Some(&checked) = self.checked.get(i) else { return name.clone() };
+        let check = if checked { "[x]" } else { "[ ]" };
+        let marker = if builtin(name) { "*" } else { "" };
+        format!("{check} {:20} {}", format!("{name}{marker}"), PLUGINS[i].1)
+    }
+
     fn value(&self) -> &str {
         &self.choices[self.index]
     }
@@ -100,7 +131,6 @@ struct Setup {
     interactive: bool,
     color: bool,
     samples: Vec<String>,
-    enabled: Vec<bool>,
 }
 
 impl Setup {
@@ -110,19 +140,6 @@ impl Setup {
         } else {
             text.to_string()
         }
-    }
-    fn plugin_row(&self, i: usize) -> String {
-        let (name, desc) = PLUGINS[i];
-        let marker = if builtin(name) { "*" } else { "" };
-        let check = if self.enabled[i] { "x" } else { " " };
-        format!("[{check}] {:20} {desc}", format!("{name}{marker}"))
-    }
-    fn selected(&self) -> Vec<&'static str> {
-        PLUGINS
-            .iter()
-            .zip(&self.enabled)
-            .filter_map(|(&(name, _), on)| on.then_some(name))
-            .collect()
     }
     fn warn(&self, message: impl std::fmt::Display) {
         println!("{}", self.tint(Color::Yellow, message));
@@ -169,7 +186,6 @@ pub fn run(path: &str, existing: Option<&str>) -> Result<Outcome> {
         interactive,
         color,
         samples: Vec::new(),
-        enabled: PLUGINS.iter().map(|(name, _)| builtin(name)).collect(),
     };
     if interactive {
         crossterm::execute!(io::stdout(), Clear(ClearType::All), MoveTo(0, 0))?;
@@ -180,10 +196,10 @@ pub fn run(path: &str, existing: Option<&str>) -> Result<Outcome> {
         }
     }
     welcome(&ui, existing.is_some());
-    configure(ui, &path, existing)
+    configure(&ui, &path, existing)
 }
 
-fn configure(mut ui: Setup, path: &str, existing: Option<&str>) -> Result<Outcome> {
+fn configure(ui: &Setup, path: &str, existing: Option<&str>) -> Result<Outcome> {
     let mut start = Prompt::new("Configure Ox?", Start, &["Yes", "No"]);
     let names: Vec<_> = THEMES.iter().map(|t| t.0).collect();
     let mut theme = Prompt::new("Colour theme", Theme, &names);
@@ -198,43 +214,74 @@ fn configure(mut ui: Setup, path: &str, existing: Option<&str>) -> Result<Outcom
     let mut mouse = Prompt::toggle("Enable mouse support?", true);
     let mut scroll = Prompt::number("Lines per scroll", 1, 7, 4);
     let mut wrap = Prompt::toggle("Wrap cursor across lines?", true);
-    let mut icons = Prompt::toggle("Nerd Font icons in tabs and status?", false);
-    let mut tree = Prompt::toggle("Show icons in the file tree?", false);
+    let mut icons = Prompt::toggle("Enable Nerd Font icons?", true);
+    let mut tree_side = Prompt::new("File tree side", Choice, &["left", "right"]);
+    let mut sidebar_width = Prompt::new(
+        "File tree width (columns or %)", Choice, &["30", "20", "40", "20%", "25%", "30%", "40%"]
+    );
+    let mut hidden = Prompt::toggle("Show hidden files in the tree?", true);
+    let mut focus = Prompt::toggle("Move focus to the opened file?", true);
+    let mut tree = Prompt::toggle("Show icons in the file tree?", true);
     let mut languages = Prompt::toggle("Use language-specific file icons?", true);
-    let mut plugins = Prompt::new("Plugins (* enabled by default)", Plugins, &[]);
-    plugins.choices = (0..PLUGINS.len()).map(|i| ui.plugin_row(i)).collect();
+    let names: Vec<_> = PLUGINS.iter().map(|p| p.0).collect();
+    let mut plugins = Prompt::new("Plugins (* enabled by default)", Plugins, &names);
+    let labels: Vec<_> = SECTIONS.iter().map(|s| s.0).collect();
+    let mut sections = Prompt::new("Customise settings", Sections, &labels);
+    let mut completed = [false; 4];
     let mut review = Prompt::new(
         "Would you like to write the configuration file?",
         Review,
         &["Save & open", "Cancel"],
     );
 
-    // Rebuild the visible order after each answer, retaining hidden values for Back.
-    let mut step: usize = 0;
+    // Only the chosen group follows the menu. Rebuild its questions after
+    // each answer so Back and revisiting a group retain earlier choices.
+    let mut step = 0;
     let data = loop {
-        let show_tree = icons.yes() && tree.yes();
+        let file_tree = plugins.selected().contains(&"file_tree");
         let padding = numbers.yes();
         let separate = tabs.yes();
         let scrolling = mouse.yes();
-        let files = icons.yes();
-        let mut order = vec![&mut start, &mut theme, &mut indent, &mut width];
-        order.push(&mut numbers);
-        if padding {
-            order.extend([&mut left, &mut right]);
+        let use_icons = icons.yes();
+        let tree_icons = file_tree && use_icons && tree.yes();
+        let section = sections.index;
+        let mut order = vec![&mut start, &mut theme, &mut plugins, &mut sections];
+        let menu = order.len() - 1;
+        match section {
+            0 => order.extend([&mut indent, &mut width]),
+            1 => {
+                order.push(&mut numbers);
+                if padding {
+                    order.extend([&mut left, &mut right]);
+                }
+                order.push(&mut tabs);
+                order.extend(separate.then_some(&mut separators));
+                order.extend([&mut greeting, &mut wrap]);
+                if file_tree {
+                    order.extend([&mut tree_side, &mut sidebar_width, &mut hidden, &mut focus]);
+                }
+            }
+            2 => {
+                order.push(&mut mouse);
+                order.extend(scrolling.then_some(&mut scroll));
+            }
+            3 => {
+                order.push(&mut icons);
+                order.extend((file_tree && use_icons).then_some(&mut tree));
+                order.extend(tree_icons.then_some(&mut languages));
+            }
+            _ => order.push(&mut review),
         }
-        order.push(&mut tabs);
-        order.extend(separate.then_some(&mut separators));
-        order.extend([&mut greeting, &mut mouse]);
-        order.extend(scrolling.then_some(&mut scroll));
-        order.extend([&mut wrap, &mut icons]);
-        order.extend(files.then_some(&mut tree));
-        order.extend(show_tree.then_some(&mut languages));
-        order.extend([&mut plugins, &mut review]);
+        if step == order.len() {
+            completed[section] = true;
+            step = menu;
+            continue;
+        }
         let prompt = &mut *order[step];
         if prompt.kind == Review {
             println!("\nConfig will be written to: {path}");
         }
-        match prompt.ask(&mut ui)? {
+        match prompt.ask(ui)? {
             Action::Quit => return Ok(Outcome::Exit),
             Action::Skip => return Ok(Outcome::StartEditor),
             Action::Back => {
@@ -247,31 +294,56 @@ fn configure(mut ui: Setup, path: &str, existing: Option<&str>) -> Result<Outcom
             Start if !prompt.yes() => return Ok(Outcome::StartEditor),
             Review if !prompt.yes() => return Ok(Outcome::Exit),
             Review => {
-                let selected = ui.selected();
+                let [edit_indent, layout, pointer, edit_icons] = completed;
+                let use_icons = !edit_icons || icons.yes();
+                let tree_icons = file_tree && use_icons && (!edit_icons || tree.yes());
+                let selected = plugins.selected();
                 let mut lines = vec![format!(
                     "-- Configuration generated for Ox {VERSION} by the configuration assistant\n"
                 )];
                 if theme.index != 0 {
                     lines.push(THEMES[theme.index].1.to_owned() + "\n");
                 }
-                lines.extend([
-                    "\n-- Document and navigation\n".to_owned(),
-                    format!("document.indentation = {:?}\n", indent.value()),
-                    format!("document.tab_width = {}\n", width.value()),
-                    format!("document.wrap_cursor = {}\n", wrap.yes()),
-                    format!("terminal.mouse_enabled = {}\n", mouse.yes()),
-                    format!("terminal.scroll_amount = {}\n", scroll.value()),
-                    "\n-- Editor layout\n".to_owned(),
-                    format!("line_numbers.enabled = {}\n", numbers.yes()),
-                    format!("line_numbers.padding_left = {}\n", left.value()),
-                    format!("line_numbers.padding_right = {}\n", right.value()),
-                    format!("tab_line.enabled = {}\n", tabs.yes()),
-                    format!("tab_line.separators = {}\n", separators.yes()),
-                    format!("greeting_message.enabled = {}\n", greeting.yes()),
-                    format!("file_tree.icons = {show_tree}\n"),
-                    format!("file_tree.language_icons = {}\n", languages.yes()),
-                ]);
-                append_plugins(&mut lines, &selected, icons.yes());
+                // Omitted groups inherit Ox's defaults, even after going Back.
+                if edit_indent {
+                    lines.push(format!(
+                        "\ndocument.indentation = {:?}\ndocument.tab_width = {}\n",
+                        indent.value(), width.value()
+                    ));
+                }
+                if layout {
+                    lines.extend([
+                        "\n-- Editor layout\n".to_owned(),
+                        format!("line_numbers.enabled = {}\n", numbers.yes()),
+                        format!("line_numbers.padding_left = {}\n", left.value()),
+                        format!("line_numbers.padding_right = {}\n", right.value()),
+                        format!("tab_line.enabled = {}\n", tabs.yes()),
+                        format!("tab_line.separators = {}\n", separators.yes()),
+                        format!("greeting_message.enabled = {}\n", greeting.yes()),
+                        format!("document.wrap_cursor = {}\n", wrap.yes()),
+                    ]);
+                }
+                if layout && file_tree {
+                    let size = sidebar_width.value();
+                    let size = if size.ends_with('%') { format!("{size:?}") } else { size.to_owned() };
+                    lines.extend([
+                        format!("file_tree.side = {:?}\n", tree_side.value()),
+                        format!("file_tree.size = {size}\n"),
+                        format!("file_tree.show_hidden = {}\n", hidden.yes()),
+                        format!("file_tree.move_focus_to_file = {}\n", focus.yes()),
+                    ]);
+                }
+                lines.push(format!("\nterminal.mouse_enabled = {}\n", !pointer || mouse.yes()));
+                if pointer && scrolling {
+                    lines.push(format!("terminal.scroll_amount = {}\n", scroll.value()));
+                }
+                if file_tree {
+                    lines.push(format!("file_tree.icons = {tree_icons}\n"));
+                    if edit_icons && tree_icons {
+                        lines.push(format!("file_tree.language_icons = {}\n", languages.yes()));
+                    }
+                }
+                append_plugins(&mut lines, &selected, use_icons);
                 let data = lines.concat();
                 if let Err(err) = save(path, existing, &data, &selected) {
                     ui.warn(format!("Could not save: {err}"));
@@ -281,13 +353,15 @@ fn configure(mut ui: Setup, path: &str, existing: Option<&str>) -> Result<Outcom
             }
             _ => (),
         }
-        prompt.confirm(&ui);
+        if prompt.kind != Sections {
+            prompt.confirm(ui);
+        }
         step += 1;
     };
-    finish_setup(&mut ui, path, &data)
+    finish_setup(ui, path, &data)
 }
 
-fn finish_setup(ui: &mut Setup, path: &str, data: &str) -> Result<Outcome> {
+fn finish_setup(ui: &Setup, path: &str, data: &str) -> Result<Outcome> {
     let mut finish = Prompt::new("Ready?", Finish, &["Open Ox", "Quit"]);
     println!("  Saved  {}", ui.tint(Color::Green, path));
     for warning in crate::diagnose::setup_warnings(data) {
@@ -301,7 +375,7 @@ Just a few things before you go:
 See the documentation here: https://github.com/curlpipe/ox/wiki
 Report any bugs or request new features here: https://github.com/curlpipe/ox/issues/new/choose
 
-Remember: You can press Ctrl + H when you are in the editor to reveal a help message to get started
+Remember: You can press [Ctrl + H] when you are in the editor to reveal a help message to get started
 
 I hope you enjoy your Ox experience
 "
@@ -419,6 +493,7 @@ fn sample(name: &str, source: &str) -> Result<String> {
     let syntax = lua.create_userdata(SyntaxHighlighting::default())?;
     lua.globals().set("colors", colors.clone())?;
     lua.globals().set("syntax", syntax.clone())?;
+    lua.load("file_tree = { theme = {} }").exec()?;
     lua.load(source).exec()?;
     let pair = |fg: &super::Color, bg: &super::Color| -> Result<String> {
         Ok(format!("{}{}", Fg(fg.to_color()?), Bg(bg.to_color()?)))
@@ -476,11 +551,11 @@ impl Drop for RawMode {
 impl Prompt {
     fn confirm(&self, ui: &Setup) {
         let names;
-        let answer = if self.kind == Plugins {
-            names = ui.selected().join(", ");
-            if names.is_empty() { "none" } else { &names }
-        } else {
+        let answer = if self.checked.is_empty() {
             self.value()
+        } else {
+            names = self.selected().join(", ");
+            if names.is_empty() { "none" } else { &names }
         };
         println!("  {}  {}", self.title, ui.tint(Color::Green, answer));
     }
@@ -491,14 +566,15 @@ impl Prompt {
         let detailed = matches!(self.kind, Start | Theme | Review | Finish);
         let hint = if detailed {
             "[Up] & [Down] to choose option\r\n[Enter] to select\r\n[Esc] to quit"
-        } else if self.kind == Plugins {
-            "Space toggle  Enter done  B back"
+        } else if !self.checked.is_empty() {
+            "[Up]/[Down] move  [Space] toggle\r\n[Enter] done  [B] back  [Esc] quit"
         } else {
-            "Up/Down select  Enter confirm  B back"
+            "[Up]/[Down] pick  [Enter] OK  [B] back"
         };
         // Reserve space for the title, shortcuts and blank lines. The preview
         // replaces the list while the arrows cycle through the same choices.
-        let extra = if detailed { 5 } else { 1 };
+        let compact = self.kind == Sections && columns < 62;
+        let extra = hint.lines().count() + if detailed { 2 } else { usize::from(compact) };
         let available = usize::from(height) - extra - 1;
         let preview = self.kind == Theme
             && ui.color
@@ -521,7 +597,12 @@ impl Prompt {
             rows.extend(ui.samples[index].lines().map(str::to_owned));
         } else {
             let first = index.saturating_sub(count / 2).min(n - count);
-            for (i, choice) in self.choices.iter().enumerate().skip(first).take(count) {
+            for i in first..first + count {
+                let choice = if self.kind == Sections && !compact {
+                    format!("{:<21} {}", self.choices[i], SECTIONS[i].1)
+                } else {
+                    self.label(i)
+                };
                 let label = format!("{:.limit$}", choice, limit = columns - 2);
                 rows.push(if i == index {
                     ui.tint(Color::Green, format!("> {label}"))
@@ -533,6 +614,9 @@ impl Prompt {
         if detailed {
             rows.push(String::new());
         }
+        if compact {
+            rows.push(SECTIONS[index].1.to_owned());
+        }
         rows.extend(
             hint.lines()
                 .map(|line| ui.tint(Color::Blue, line.to_owned())),
@@ -541,13 +625,13 @@ impl Prompt {
         (rows, preview)
     }
 
-    fn ask(&mut self, ui: &mut Setup) -> io::Result<Action> {
+    fn ask(&mut self, ui: &Setup) -> io::Result<Action> {
         let mut index = self.index;
         if !ui.interactive
             || !matches!(terminal::size(), Ok((40.., 9..)))
             || terminal::enable_raw_mode().is_err()
         {
-            return self.plain(ui, index);
+            return self.plain(index);
         }
         let raw_mode = RawMode;
         let mut out = io::BufWriter::new(io::stdout().lock());
@@ -559,7 +643,7 @@ impl Prompt {
             if width < 40 || height < 9 {
                 drop(out);
                 drop(raw_mode);
-                return self.plain(ui, index);
+                return self.plain(index);
             }
             let (rows, preview) = self.rows(ui, index, width, height);
             // Print new prompts once. Keep the cursor on the last hint between
@@ -598,8 +682,8 @@ impl Prompt {
                             index = (index + 1) % n;
                             continue;
                         }
-                        KeyCode::Char(' ') if self.kind == Plugins => {
-                            self.toggle_plugin(ui, index);
+                        KeyCode::Char(' ') if !self.checked.is_empty() => {
+                            self.checked[index] = !self.checked[index];
                             continue;
                         }
                         KeyCode::Enter => Some(Action::Select(index)),
@@ -627,29 +711,29 @@ impl Prompt {
         }
     }
 
-    fn toggle_plugin(&mut self, ui: &mut Setup, index: usize) {
-        ui.enabled[index] = !ui.enabled[index];
-        self.choices[index] = ui.plugin_row(index);
-    }
-    fn plain(&mut self, ui: &mut Setup, index: usize) -> io::Result<Action> {
+    fn plain(&mut self, index: usize) -> io::Result<Action> {
         println!("? {}", self.title);
         let numeric = self.kind == Number;
         if !numeric {
-            for (i, label) in self.choices.iter().enumerate() {
-                println!("  {}. {label}", i + 1);
+            for i in 0..self.choices.len() {
+                if self.kind == Sections {
+                    println!("  {}. {:<21} {}", i + 1, self.choices[i], SECTIONS[i].1);
+                } else {
+                    println!("  {}. {}", i + 1, self.label(i));
+                }
             }
         }
         loop {
             match self.kind {
-                Plugins => print!("Number to toggle, Enter to finish, b back, q quit > "),
-                Finish | Start => print!("Number [1], q quit > "),
+                Plugins => print!("Number to toggle, [Enter] to finish, [B] back, [Q] quit > "),
+                Finish | Start => print!("Number [1], [Q] quit > "),
                 Number => print!(
-                    "{} to {} [{}], b back, q quit > ",
+                    "{} to {} [{}], [B] back, [Q] quit > ",
                     self.choices[0],
                     self.choices[self.choices.len() - 1],
                     self.choices[index]
                 ),
-                _ => print!("Number [{}], b back, q quit > ", index + 1),
+                _ => print!("Number [{}], [B] back, [Q] quit > ", index + 1),
             }
             io::stdout().flush()?;
             let mut line = String::new();
@@ -665,9 +749,9 @@ impl Prompt {
                 s => s.parse::<usize>().ok().and_then(|i| i.checked_sub(1)),
             };
             match choice.filter(|&i| i < self.choices.len()) {
-                Some(i) if self.kind == Plugins => {
-                    self.toggle_plugin(ui, i);
-                    println!("  {}. {}", i + 1, self.choices[i]);
+                Some(i) if !self.checked.is_empty() => {
+                    self.checked[i] = !self.checked[i];
+                    println!("  {}. {}", i + 1, self.label(i));
                 }
                 Some(i) => return Ok(Action::Select(i)),
                 None => println!("Please choose one of the listed options."),

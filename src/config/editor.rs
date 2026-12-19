@@ -14,8 +14,89 @@ use mlua::prelude::*;
 #[cfg(not(target_os = "windows"))]
 use std::collections::HashMap;
 
+use std::{fs, io, path::Path};
+
+// Setup and diagnosis use the same file methods before an editor exists.
+pub struct Worker;
+
+impl LuaUserData for Worker {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        file_methods(methods);
+    }
+}
+
+// These functions don't borrow the editor. Plugins can also use them while
+// the editor is loading its configuration.
+fn file_methods<T: LuaUserData, M: LuaUserDataMethods<T>>(methods: &mut M) {
+    methods.add_function("file_exists", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path).is_file())
+    });
+    methods.add_function("is_directory", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path).is_dir())
+    });
+    methods.add_function("parent_path", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned()))
+    });
+    methods.add_function("create_path", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Editor::create_path(&path)?)
+    });
+    methods.add_function(
+        "copy_file",
+        |_, (_, from, to): (LuaAnyUserData, String, String)| Ok(Editor::copy_file(&from, &to)?),
+    );
+    methods.add_function(
+        "read_file",
+        |lua, (_, path): (LuaAnyUserData, String)| match fs::read(path) {
+            Ok(data) => Ok(Some(lua.create_string(data)?)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        },
+    );
+    methods.add_function(
+        "write_file",
+        |_, (_, path, data): (LuaAnyUserData, String, LuaString)| {
+            Ok(Editor::write_file(&path, &data.as_bytes())?)
+        },
+    );
+}
+
+// editor:open() keeps its original prompt. Plugins can supply a path and
+// optionally pass false to leave focus in a sidebar after opening a file.
+fn open(
+    lua: &Lua,
+    (owner, path, focus): (LuaAnyUserData, Option<String>, Option<bool>),
+) -> LuaResult<()> {
+    let mut editor = owner.borrow_mut::<Editor>()?;
+    let path = match path {
+        Some(path) => path,
+        None => match editor.path_prompt() {
+            Ok(path) => path,
+            Err(OxError::Cancelled) => return Ok(()),
+            Err(err) => return Err(LuaError::external(err)),
+        },
+    };
+    if std::path::Path::new(&path).is_dir() {
+        editor.open_project(&path).map_err(LuaError::external)?;
+        drop(editor); // Listeners can call the editor themselves.
+        config::project_opened(lua)?;
+    } else if let Err(err) = editor.focus_file(&path) {
+        editor.feedback = Feedback::Error(err.to_string());
+    } else if focus.unwrap_or(true) {
+        editor.splits.focus_editor();
+    }
+    Ok(())
+}
+
 impl LuaUserData for Editor {
     fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("project_root", |_, editor| {
+            editor.project_root().map_err(LuaError::external)
+        });
+        fields.add_field_method_set("project_root", |_, editor, path: String| {
+            editor.open_project(&path).map_err(LuaError::external)
+        });
         fields.add_field_method_get("ui", |_, _| Ok(crate::splits::Ui));
         fields.add_field_method_get("cursor", |_, editor| {
             if let Some(doc) = editor.try_doc() {
@@ -96,7 +177,8 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        fields.add_field_method_get("cwd", |_, _| Ok(get_cwd()));
+        // Status-line plugins read this while the renderer holds the editor.
+        fields.add_field_function_get("cwd", |_, _| Ok(get_cwd()));
         fields.add_field_method_get("config_path", |_, editor| Ok(editor.config_path.clone()));
         fields.add_field_method_get("macro_recording", |_, editor| {
             Ok(editor.macro_man.recording)
@@ -106,7 +188,7 @@ impl LuaUserData for Editor {
 
     #[allow(clippy::too_many_lines)]
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        // Debugging methods
+        // Debugging and configuration
         methods.add_method_mut("panic", |_, _, msg: String| {
             fatal_error(&msg);
             Ok(())
@@ -589,6 +671,58 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
+        // Files and projects
+        file_methods(methods);
+        methods.add_function("open", open);
+
+        // Ox 0.8.0 configurations call this from their Ctrl+Space binding.
+        methods.add_function("toggle_file_tree", |lua, _: LuaAnyUserData| {
+            let tree: LuaTable = lua.globals().get("file_tree")?;
+            if let Some(toggle) = tree.get::<Option<LuaFunction>>("toggle")? {
+                toggle.call::<()>(())?;
+            }
+            Ok(())
+        });
+
+        methods.add_method(
+            "read_dir",
+            |lua, editor, (path, icons): (String, Option<bool>)| {
+                let document = config!(editor.config, document);
+                let entries = lua.create_table()?;
+                for entry in fs::read_dir(path)?.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.to_str() else { continue };
+                    let row = lua.create_table()?;
+                    row.set("path", name)?;
+                    row.set("name", entry.file_name().to_string_lossy().as_ref())?;
+                    let dir = path.is_dir();
+                    row.set("dir", dir)?;
+                    if !dir
+                        && icons.unwrap_or(false)
+                        && let Some(kind) = document.file_types.identify_from_path(name)
+                    {
+                        row.set("icon", kind.icon)?;
+                        row.set("color", kind.color)?;
+                    }
+                    entries.push(row)?;
+                }
+                Ok(entries)
+            },
+        );
+        methods.add_method_mut("move_path", |_, editor, (from, to): (String, String)| {
+            editor.move_path(&from, &to).map_err(LuaError::external)
+        });
+        methods.add_method_mut("delete_file", |_, editor, path: String| {
+            match editor.delete_file(&path) {
+                Err(OxError::Cancelled) => Ok(false),
+                result => result.map_err(LuaError::external),
+            }
+        });
+        methods.add_method_mut("path_prompt", |_, editor, ()| match editor.path_prompt() {
+            Ok(path) => Ok(Some(path)),
+            Err(OxError::Cancelled) => Ok(None),
+            Err(err) => Err(LuaError::external(err)),
+        });
         methods.add_method("absolute_path", |_, _, path: String| {
             Ok(get_absolute_path(&path).or_else(|| {
                 std::path::absolute(path).ok().map(|path| path.to_string_lossy().into_owned())
@@ -609,12 +743,6 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("new", |_, editor, ()| {
             if let Err(err) = editor.new_document() {
-                editor.feedback = Feedback::Error(err.to_string());
-            }
-            Ok(())
-        });
-        methods.add_method_mut("open", |_, editor, ()| {
-            if let Err(err) = editor.open_document() {
                 editor.feedback = Feedback::Error(err.to_string());
             }
             Ok(())
@@ -671,9 +799,6 @@ impl LuaUserData for Editor {
                 Ok(())
             });
             methods.add_method_mut(format!("open_split_{name}"), move |_, editor, file: String| {
-                if matches!(editor.files.get_raw(&editor.ptr), Some(FileLayout::FileTree)) {
-                    return Ok(false);
-                }
                 let Ok(fc) = editor.open_fc(&file) else { return Ok(false) };
                 editor.open_pane(edge, FileLayout::Atom(vec![fc], 0));
                 editor.update_cwd();
@@ -785,11 +910,6 @@ impl LuaUserData for Editor {
             editor.needs_rerender = true;
             // If you can't render the editor, you're pretty much done for anyway
             let _ = editor.render(lua);
-            Ok(())
-        });
-        // File Tree
-        methods.add_method_mut("toggle_file_tree", |_, editor, ()| {
-            editor.toggle_file_tree();
             Ok(())
         });
         #[cfg(not(target_os = "windows"))]

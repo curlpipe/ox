@@ -10,6 +10,6 @@ colors.info_bg = 'transparent'
 colors.warning_bg = 'transparent'
 colors.error_bg = 'transparent'
 
-colors.file_tree_bg = 'transparent'
-colors.file_tree_selection_fg = {35, 240, 144}
-colors.file_tree_selection_bg = 'transparent'
+file_tree.theme.bg = colors.editor_bg
+file_tree.theme.selection_fg = colors.highlight
+file_tree.theme.selection_bg = colors.editor_bg

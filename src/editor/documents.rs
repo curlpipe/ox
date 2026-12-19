@@ -1,5 +1,6 @@
 /// Tools for placing all information about open files into one place
-use crate::editor::{FileType, get_absolute_path};
+use crate::editor::FileType;
+use kaolinite::utils::get_absolute_path;
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
 use crate::{
@@ -29,8 +30,6 @@ pub enum FileLayout {
     /// Placeholder for an empty file split
     #[default]
     None,
-    /// Representing a file tree
-    FileTree,
     /// Representing a terminal
     #[cfg(not(target_os = "windows"))]
     Terminal(Arc<Mutex<Pty>>),
@@ -279,7 +278,6 @@ impl FileLayout {
             return;
         };
         match node {
-            Self::FileTree => return,
             Self::None => *node = pane,
             _ => {
                 let index = usize::from(!edge.first());

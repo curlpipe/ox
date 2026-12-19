@@ -235,7 +235,7 @@ Now you've exited Ox, let's check out some command line options.
 
 Open a folder with `ox ./my-project` or enter its path with **Ctrl+O**. Opening a file directly uses the nearest enclosing repository or build manifest. Without one, Ox starts in the file's folder and steps past common folders such as `src`, `tests` and `build`.
 
-**Ctrl+Space** toggles the file tree. Opening files keeps the same project root. Use **Ctrl+Enter** on a folder or open `..` to change the root for both the tree and search.
+**Ctrl+Space** toggles the file tree (included by default). Opening files keeps the same project root. Use **Ctrl+Enter** on a folder or open `..` to change the root for both the tree and search.
 
 Press **Ctrl+Shift+F** to search the project, or **Ctrl+K** and run `project_search` if your terminal sends Ctrl+F for both shortcuts. Type text or a regular expression and press **Enter**. Cycle through matches with the arrow keys, press **Enter** to open the selected match, or **Esc** to cancel.
 

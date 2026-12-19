@@ -48,21 +48,21 @@ colors.error_fg = red
 colors.selection_bg = darkgrey
 colors.selection_fg = cyan
 
-colors.file_tree_bg = black
-colors.file_tree_fg = white
-colors.file_tree_selection_bg = darkgrey
-colors.file_tree_selection_fg = cyan
+file_tree.theme.bg = black
+file_tree.theme.fg = white
+file_tree.theme.selection_bg = darkgrey
+file_tree.theme.selection_fg = cyan
 
-colors.file_tree_red = red
-colors.file_tree_orange = darkyellow
-colors.file_tree_yellow = yellow
-colors.file_tree_green = green
-colors.file_tree_lightblue = blue
-colors.file_tree_darkblue = darkblue
-colors.file_tree_purple = darkmagenta
-colors.file_tree_pink = magenta
-colors.file_tree_brown = darkred
-colors.file_tree_grey = grey
+file_tree.theme.red = red
+file_tree.theme.orange = darkyellow
+file_tree.theme.yellow = yellow
+file_tree.theme.green = green
+file_tree.theme.lightblue = blue
+file_tree.theme.darkblue = darkblue
+file_tree.theme.purple = darkmagenta
+file_tree.theme.pink = magenta
+file_tree.theme.brown = darkred
+file_tree.theme.grey = grey
 
 -- Configure Syntax Highlighting Colours --
 syntax:set("string", green)  -- Strings, bright green

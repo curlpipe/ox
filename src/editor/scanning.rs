@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
-use super::{Editor, FileLayout};
+use super::Editor;
 
 struct Hit {
     path: PathBuf,
@@ -92,9 +92,7 @@ impl Editor {
 
     pub fn project_search(&mut self, lua: &Lua) -> Result<()> {
         const LIMIT: usize = 10_000;
-        if self.try_doc().is_none()
-            && !matches!(self.files.get_raw(&self.ptr), Some(FileLayout::FileTree))
-        {
+        if self.try_doc().is_none() {
             return Ok(());
         }
         let root = PathBuf::from(self.project_root()?);
@@ -135,6 +133,7 @@ impl Editor {
                 Some((_, KCode::Down | KCode::Right)) => index = (index + 1) % hits.len(),
                 Some((_, KCode::Enter)) => {
                     self.focus_file(&hit.path.to_string_lossy())?;
+                    self.splits.focus_editor();
                     if let Some(doc) = self.try_doc_mut() {
                         doc.move_to(&hit.end);
                         doc.select_to(&hit.start);

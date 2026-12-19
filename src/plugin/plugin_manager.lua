@@ -121,11 +121,7 @@ end
 
 -- Verify whether or not a plug-in is built-in
 function plugin_manager:plugin_is_builtin(plugin)
-    local base = plugin .. ".lua"
-    local is_autoindent = base == "autoindent.lua"
-    local is_pairs = base == "pairs.lua"
-    local is_quickcomment = base == "quickcomment.lua"
-    return is_autoindent or is_pairs or is_quickcomment
+    return is_builtin_plugin(plugin .. ".lua")
 end
 
 -- Verify whether or not a plug-in is downloaded
@@ -134,10 +130,8 @@ function plugin_manager:plugin_downloaded(plugin)
     local path_cross = base
     local path_unix = home .. "/.config/ox/" .. base
     local path_win = home .. "/ox/" .. base
-    local installed = file_exists(path_cross) or file_exists(path_unix) or file_exists(path_win)
-    -- Return true if plug-ins are built in
-    local builtin = self:plugin_is_builtin(plugin)
-    return installed or builtin
+    local installed = editor:file_exists(path_cross) or editor:file_exists(path_unix) or editor:file_exists(path_win)
+    return installed or self:plugin_is_builtin(plugin)
 end
 
 -- Download a plug-in from the ox repository
@@ -151,109 +145,56 @@ function plugin_manager:download_plugin(plugin)
     if type(resp) ~= "string" or resp:match("^%s*$") or not load(resp, plugin, "t") then
         return "Download for " .. plugin .. " did not contain a valid Lua script"
     end
-    -- Find the path to download it to
-    local path = plugin_path .. "/" .. plugin .. ".lua"
-    -- Create the plug-in directory if it doesn't already exist
-    local directory = path:match("^(.*)/[^/]+$")
-    if not dir_exists(directory) then
-        local command
-        if path_sep == '\\' then
-            command = 'mkdir "' .. directory .. '"'
-        else
-            command = "mkdir -p '" .. directory:gsub("'", "'\\''") .. "'"
-        end
-        if shell:run(command) ~= 0 then
-            return "Failed to make directory at " .. directory
-        end
-    end
-    -- Write it to a file
-    local file, err = io.open(path, "w")
-    if not file then
-        return "Could not open " .. path .. ": " .. err
-    end
-    local written, write_error = file:write(resp)
-    local closed, close_error = file:close()
-    if not written or not closed then
-        return "Could not write " .. path .. ": " .. (write_error or close_error)
-    end
-    return nil
+    local path = plugin_path .. path_sep .. plugin .. ".lua"
+    local ok, err = pcall(function()
+        editor:create_path(editor:parent_path(path) .. path_sep)
+        editor:write_file(path, resp)
+    end)
+    if not ok then return "Could not install " .. plugin .. ": " .. tostring(err) end
 end
 
 -- Remove a plug-in from the configuration directory
 function plugin_manager:remove_plugin(plugin)
-    -- Obtain the path
-    local path = plugin_path .. "/" .. plugin .. ".lua"
-    -- Remove the file
-    local success, err = os.remove(path)
-    if not success then
-        return "Failed to delete the plug-in: " .. err
-    else
-        return nil
+    if not editor:delete_file(plugin_path .. path_sep .. plugin .. ".lua") then
+        return "Plugin removal cancelled"
     end
 end
 
 -- Verify whether the plug-in is being imported in the configuration file
 function plugin_manager:plugin_in_config(plugin)
-    -- Find the configuration file path
-    local path = config_path()
-    -- Open the document
-    local file = io.open(path, "r")
-    if not file then return false end
-    -- Check each line to see whether it is being loaded
-    for line in file:lines() do
-        if loads_plugin(line, plugin) then
-            file:close()
-            return true
-        end
+    local data = editor:read_file(config_path()) or ""
+    for line in data:gmatch("[^\r\n]+") do
+        if loads_plugin(line, plugin) then return true end
     end
-    file:close()
     return false
+end
+
+-- Apply a change to the configuration file
+local function update_config(transform)
+    local path = config_path()
+    local ok, err = pcall(function()
+        editor:write_file(path, transform(editor:read_file(path) or ""))
+    end)
+    if not ok then return "Failed to update configuration: " .. tostring(err) end
 end
 
 -- Append the plug-in import code to the configuration file so it is loaded
 function plugin_manager:append_to_config(plugin)
-    local path = config_path()
-    local file = io.open(path, "a")
-    if not file then
-        return "Failed to open configuration file"
-    end
-    local written, write_error = file:write('load_plugin("' .. plugin .. '.lua")\n')
-    local closed, close_error = file:close()
-    if not written or not closed then
-        return "Failed to write configuration file: " .. (write_error or close_error)
-    end
-    return nil
+    return update_config(function(data)
+        if data ~= "" and data:sub(-1) ~= "\n" then data = data .. "\n" end
+        return data .. 'load_plugin("' .. plugin .. '.lua")\n'
+    end)
 end
 
 -- Remove plug-in import code from the configuration file
 function plugin_manager:remove_from_config(plugin)
-    -- Find the configuration file path
-    local path = config_path()
-    -- Open the configuration file
-    local file = io.open(path, "r")
-    if not file then
-        return "Failed to open configuration file"
-    end
-    local lines = {}
-    for line in file:lines() do
-        table.insert(lines, line)
-    end
-    file:close()
-    -- Run through each line and only write back the non-offending lines
-    file = io.open(path, "w")
-    if not file then return "Failed to open configuration file for writing" end
-    for _, line in ipairs(lines) do
-        if not loads_plugin(line, plugin) then
-            local written, err = file:write(line .. "\n")
-            if not written then
-                file:close()
-                return "Failed to write configuration file: " .. err
-            end
+    return update_config(function(data)
+        local lines = {}
+        for line in data:gmatch("[^\n]*\n?") do
+            if not loads_plugin(line, plugin) then lines[#lines + 1] = line end
         end
-    end
-    local closed, err = file:close()
-    if not closed then return "Failed to close configuration file: " .. err end
-    return nil
+        return table.concat(lines)
+    end)
 end
 
 function plugin_manager:version_marker(line)
@@ -262,24 +203,15 @@ end
 
 -- Find the local version of a plug-in that is installed
 function plugin_manager:local_version(plugin)
-    -- Open the file
-    local file = io.open(plugin_path .. path_sep .. plugin .. ".lua", "r")
-    if not file then return nil end
-    -- Attempt to find a version indicator in the first 10 lines of the file
-    local version = nil
-    for i = 1, 10 do
-        -- Read the line
-        local line = file:read("*line")
+    local data = editor:read_file(plugin_path .. path_sep .. plugin .. ".lua")
+    if not data then return nil end
+    local lines = data:gmatch("([^\n]*)\n?")
+    for _ = 1, 10 do
+        local line = lines()
         if not line then break end
-        -- See if there is a match
-        local match = self:version_marker(line)
-        if match then
-            version = match
-            break
-        end
+        local version = self:version_marker(line)
+        if version then return version end
     end
-    file:close()
-    return version
 end
 
 -- Find the latest online version of a plug-in

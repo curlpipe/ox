@@ -18,7 +18,7 @@ use config::{
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
-use editor::{Editor, FileTypes};
+use editor::Editor;
 use error::{OxError, Result};
 use events::process_input;
 use kaolinite::event::Error as KError;
@@ -172,11 +172,14 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     ged!(mut &editor).new_if_empty()?;
     if let Some(folder) = folders.first() {
         let path = std::path::Path::new(&cwd).join(folder);
-        let mut editor = ged!(mut &editor);
-        if scratch && let Some(doc) = editor.try_doc_mut() {
+        let mut holder = ged!(mut &editor);
+        if scratch && let Some(doc) = holder.try_doc_mut() {
             doc.mark_saved();
         }
-        editor.open_project(&path.to_string_lossy())?;
+        holder.open_project(&path.to_string_lossy())?;
+        drop(holder);
+        let result = config::project_opened(&lua);
+        handle_lua_error("project_open", result, &mut ged!(mut &editor).feedback);
     }
 
     // Add in the plugin manager

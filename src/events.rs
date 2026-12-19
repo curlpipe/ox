@@ -12,6 +12,7 @@ pub enum EditorInput {
 }
 
 pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
+    crate::splits::notify_resize(editor);
     // Render if necessary
     {
         let mut editor = ged!(mut &editor);
