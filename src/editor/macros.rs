@@ -36,6 +36,7 @@ impl DocumentMouse {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MacroMan {
     pub sequence: Vec<EditorInput>,
+    pub pending: std::collections::VecDeque<CEvent>,
     pub recording: bool,
     pub playing: bool,
     pub ptr: usize,

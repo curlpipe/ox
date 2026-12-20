@@ -7,6 +7,13 @@ use mlua::{AnyUserData, Lua};
 use super::Editor;
 
 impl Editor {
+    pub fn merge_cursors(&mut self) {
+        if let Some(doc) = self.try_doc_mut() {
+            let mut seen = std::collections::BTreeSet::from([doc.char_loc()]);
+            doc.secondary_cursors.retain(|loc| seen.insert(*loc));
+        }
+    }
+
     /// Move the cursor up
     pub fn select_up(&mut self) {
         if let Some(doc) = self.try_doc_mut() {
@@ -122,30 +129,15 @@ impl Editor {
 
 /// Handle multiple cursors (replay a key event for each of them)
 pub fn handle_multiple_cursors(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
-    if matches!(
-        event,
-        CEvent::Key(KeyEvent {
-            code: KeyCode::Home,
-            modifiers: KeyModifiers::NONE,
-            ..
-        })
-    ) {
-        if let Some(doc) = ged!(mut &editor).try_doc_mut() {
-            let primary_row = doc.char_loc().y;
-            let mut rows = std::collections::HashSet::new();
-            rows.insert(primary_row);
-            doc.secondary_cursors.retain(|cursor| rows.insert(cursor.y));
-            for cursor in &mut doc.secondary_cursors {
-                cursor.x = 0;
-            }
-        }
-        return Ok(());
-    }
+    let vertical = matches!(event, CEvent::Key(KeyEvent {
+        code: KeyCode::Up | KeyCode::Down, modifiers: KeyModifiers::NONE, ..
+    }));
+    let columns = std::mem::take(&mut ged!(mut &editor).cursor_columns);
     let count = ged!(&editor)
         .try_doc()
         .map_or(0, |doc| doc.secondary_cursors.len());
     for index in 0..count {
-        {
+        let primary_column = {
             let mut editor = ged!(mut &editor);
             let Some(doc) = editor.try_doc_mut() else {
                 break;
@@ -154,27 +146,35 @@ pub fn handle_multiple_cursors(editor: &AnyUserData, event: &CEvent, lua: &Lua) 
                 break;
             };
             let primary = doc.char_loc();
-            if primary == secondary {
-                continue;
-            }
+            let column = doc.old_cursor;
             // Track the primary cursor through the edit in the secondary cursor's slot.
             doc.secondary_cursors[index] = primary;
             doc.move_to(&secondary);
-        }
+            if vertical && let Some(&preferred) = columns.get(&secondary) {
+                doc.old_cursor = preferred;
+            }
+            column
+        };
 
         let result = handle_event(editor, event, lua);
 
         let mut editor = ged!(mut &editor);
         if let Some(doc) = editor.try_doc_mut() {
             let secondary = doc.char_loc();
+            let column = doc.old_cursor;
             if let Some(primary) = doc.secondary_cursors.get_mut(index) {
                 let primary = std::mem::replace(primary, secondary);
                 doc.move_to(&primary);
-                doc.old_cursor = doc.loc().x;
+                if vertical {
+                    doc.old_cursor = primary_column;
+                    editor.cursor_columns.insert(secondary, column);
+                }
             }
         }
         result?;
     }
+    // A pending caret may still need to move or delete at the primary's new position.
+    ged!(mut &editor).merge_cursors();
     Ok(())
 }
 // Determine whether an event should be acted on by the multi cursor
@@ -189,6 +189,7 @@ pub fn allowed_by_multi_cursor(event: &CEvent) -> bool {
                     | KeyCode::Delete
                     | KeyCode::Enter
                     | KeyCode::Home
+                    | KeyCode::End
                     | KeyCode::Up
                     | KeyCode::Down
                     | KeyCode::Left

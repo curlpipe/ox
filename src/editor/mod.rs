@@ -59,6 +59,7 @@ pub struct Editor {
     pub last_click: Option<(Instant, MouseEvent)>,
     /// Stores whether or not we're in a double click
     pub alt_click_state: Option<(Loc, Loc)>,
+    pub cursor_columns: std::collections::BTreeMap<Loc, usize>,
     /// Macro manager
     pub macro_man: MacroMan,
     /// Render cache
@@ -88,6 +89,7 @@ impl Editor {
             plugin_active: false,
             last_click: None,
             alt_click_state: None,
+            cursor_columns: Default::default(),
             macro_man: MacroMan::default(),
             render_cache: RenderCache::default(),
             splits: Default::default(),
@@ -276,7 +278,7 @@ impl Editor {
             CEvent::Key(key) => self.handle_key_event(key.modifiers, key.code)?,
             CEvent::Resize(_, _) => self.handle_resize(lua)?,
             CEvent::Mouse(mouse_event) => self.handle_mouse_event(lua, mouse_event)?,
-            CEvent::Paste(text) => self.handle_paste(&text)?,
+            CEvent::Paste(text) => self.handle_paste(text)?,
             _ => (),
         }
         Ok(())
@@ -330,15 +332,8 @@ impl Editor {
     }
 
     /// Handle paste
-    pub fn handle_paste(&mut self, text: &str) -> Result<()> {
+    pub fn handle_paste(&mut self, text: String) -> Result<()> {
         let playing = self.macro_man.playing;
-        // If we're playing back a macro, use the last text the user copied
-        // (to prevent hard-coded pasting).
-        let text = if self.macro_man.playing {
-            self.terminal.last_copy.clone()
-        } else {
-            text.to_owned()
-        };
         if let Some(doc) = self.try_doc_mut() {
             if doc.info.read_only || text.is_empty() {
                 return Ok(());

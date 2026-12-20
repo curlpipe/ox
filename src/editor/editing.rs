@@ -230,21 +230,36 @@ impl Editor {
         Ok(())
     }
 
-    /// Delete the current line
-    pub fn delete_line(&mut self) -> Result<()> {
-        if self.try_doc().is_some() {
-            // Delete the line
+    /// Ctrl+D includes selected rows and extra carets. Plugins default to the current row.
+    pub fn delete_lines(&mut self, all: bool) -> Result<()> {
+        let Some(doc) = self.try_doc() else { return Ok(()) };
+        if doc.info.read_only {
+            return Ok(());
+        }
+        let primary = doc.loc().y;
+        let mut rows = std::collections::BTreeSet::from([primary]);
+        if all {
+            let anchor = doc.selection_anchor().y;
+            rows.extend(primary.min(anchor)..=primary.max(anchor));
+            rows.extend(doc.secondary_cursors.iter().map(|loc| loc.y));
+        }
+        let destination = primary - rows.range(..primary).count();
+        // Work upwards so pending row numbers remain valid.
+        for &y in rows.iter().rev() {
             let doc = self.try_doc().unwrap();
-            if doc.loc().y < doc.len_lines() {
-                let y = doc.loc().y;
-                let line = doc.line(y).unwrap();
+            if y < doc.len_lines() {
+                let line = doc.read_line(y).unwrap().into_owned();
                 self.exe(Event::DeleteLine(y, line))?;
-                let doc = self.try_doc().unwrap();
-                if !doc.info.read_only {
+                if rows.len() == 1 && y < self.highlighter().line_ref.len() {
                     self.highlighter().remove_line(y);
                 }
             }
         }
+        if rows.len() > 1 {
+            self.try_doc_mut().unwrap().move_to(&Loc::at(0, destination));
+            self.reload_highlight();
+        }
+        self.merge_cursors();
         Ok(())
     }
 

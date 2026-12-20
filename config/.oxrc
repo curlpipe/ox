@@ -69,6 +69,7 @@ event_mapping = {
         if not input then return end
         local line = math.tointeger(tonumber(input))
         if not line or line < 0 then return editor:display_error("Invalid line number") end
+        editor:clear_cursors()
         editor:move_to(0, line)
     end,
     -- Selection
@@ -85,6 +86,7 @@ event_mapping = {
         editor:select_right()
     end,
     ["esc"] = function()
+        editor:clear_cursors()
         editor:cancel_selection()
     end,
     ["shift_home"] = function()
@@ -225,25 +227,7 @@ event_mapping = {
     end,
     ["ctrl_d"] = function()
         editor:commit()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local no_select = select.x == cursor.x and select.y == cursor.y
-        if no_select then
-            editor:remove_line()
-        else
-            -- delete a group of lines
-            if cursor.y > select.y then
-                editor:move_to(cursor.x, select.y)
-                for line = select.y, cursor.y do
-                    editor:remove_line()
-                end
-            else
-                editor:move_to(cursor.x, cursor.y)
-                for line = cursor.y, select.y do
-                    editor:remove_line()
-                end
-            end
-        end
+        editor:remove_line(true)
         editor:commit()
     end,
     ["ctrl_k"] = function()
@@ -384,9 +368,12 @@ commands = {
     end,
     ["macro"] = function(arguments)
         if arguments[1] == "record" then
-            editor:macro_record_start()
-            local stop_key = shell.is_windows and "F8" or "Ctrl+Esc"
-            editor:display_info("Recording macro, press " .. stop_key .. " to stop")
+            if not editor:macro_record_start() then return end
+            local stop = shell.is_windows and "Ctrl+K, type 'macro stop' and press Enter" or "Ctrl+Esc"
+            editor:display_info("Recording macro. To stop, press " .. stop)
+        elseif arguments[1] == "stop" then
+            editor:macro_record_stop()
+            editor:display_info("Macro recorded")
         elseif arguments[1] == "play" then
             local reps
             if arguments[2] == nil then

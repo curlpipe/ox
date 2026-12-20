@@ -290,9 +290,9 @@ impl LuaUserData for Editor {
             editor.plugin_active = false;
             Ok(())
         });
-        methods.add_method_mut("remove_line", |_, editor, ()| {
+        methods.add_method_mut("remove_line", |_, editor, all: Option<bool>| {
             editor.plugin_active = true;
-            if let Err(err) = editor.delete_line() {
+            if let Err(err) = editor.delete_lines(all.unwrap_or(false)) {
                 editor.feedback = Feedback::Error(err.to_string());
             }
             editor.update_highlighter();
@@ -462,6 +462,12 @@ impl LuaUserData for Editor {
             }
             Ok(())
         });
+        methods.add_method_mut("clear_cursors", |_, editor, ()| {
+            if let Some(doc) = editor.try_doc_mut() {
+                doc.clear_cursors();
+            }
+            Ok(())
+        });
         methods.add_method_mut("cancel_selection", |_, editor, ()| {
             if let Some(doc) = editor.try_doc_mut() {
                 doc.cancel_selection();
@@ -590,7 +596,7 @@ impl LuaUserData for Editor {
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
                 editor.try_doc_mut().unwrap().move_to_y(y);
-                if let Err(err) = editor.delete_line() {
+                if let Err(err) = editor.delete_lines(false) {
                     editor.feedback = Feedback::Error(err.to_string());
                 }
                 editor.try_doc_mut().unwrap().move_to(&location);
@@ -1000,8 +1006,13 @@ impl LuaUserData for Editor {
         });
         // Macro
         methods.add_method_mut("macro_record_start", |_, editor, ()| {
+            let started = !editor.macro_man.recording && !editor.macro_man.playing;
             editor.macro_man.record();
-            Ok(())
+            if !started {
+                let state = if editor.macro_man.recording { "recording" } else { "playing" };
+                editor.feedback = Feedback::Warning(format!("A macro is already {state}"));
+            }
+            Ok(started)
         });
         methods.add_method_mut("macro_record_stop", |_, editor, ()| {
             editor.macro_man.finish();

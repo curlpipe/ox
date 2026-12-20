@@ -158,6 +158,7 @@ impl Editor {
                         self.ptr.clone_from(&idx);
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
+                            doc.clear_cursors();
                             doc.select_line_at(loc.y);
                             let line = doc.line(loc.y).unwrap_or_default();
                             self.alt_click_state = Some((
@@ -282,7 +283,10 @@ impl Editor {
                         self.update_cwd();
                         if let Some(doc) = self.try_doc_mut() {
                             loc.x = doc.character_idx(&loc);
-                            doc.new_cursor(loc);
+                            if loc != doc.char_loc() {
+                                doc.cancel_selection();
+                                doc.new_cursor(loc);
+                            }
                             doc.commit();
                         }
                     }
