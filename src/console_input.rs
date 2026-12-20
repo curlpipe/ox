@@ -1,6 +1,6 @@
 #![cfg(windows)]
 
-use crossterm::event::Event;
+use crossterm::event::{Event, KeyCode, KeyModifiers};
 use crossterm_winapi::{ConsoleMode, Handle};
 use fresh_input_parser::InputParser;
 use std::sync::{Mutex, PoisonError};
@@ -138,7 +138,10 @@ impl Input {
                     // Modifier presses can interrupt even the paste delimiter.
                     // Alt+numpad Unicode arrives on Alt release instead.
                     const VK_MENU: u16 = 0x12;
-                    if unit != 0 && (key.bKeyDown != 0 || key.wVirtualKeyCode == VK_MENU) {
+                    // ConPTY sends Ctrl+Space as NUL (VT, space, or '@').
+                    // Keep it in the stream so bracketed paste still takes precedence.
+                    let has_text = unit != 0 || matches!(key.wVirtualKeyCode, 0 | 32 | 64);
+                    if has_text && (key.bKeyDown != 0 || key.wVirtualKeyCode == VK_MENU) {
                         self.units
                             .extend(std::iter::repeat_n(unit, key.wRepeatCount.into()));
                     }
@@ -162,6 +165,12 @@ impl Input {
 
     fn enqueue(&mut self, events: Vec<fresh_input_parser::Event>) {
         for mut event in events.into_iter().filter_map(|event| event.into_crossterm()) {
+            // The parser calls the legacy NUL chord Ctrl+@. Ox binds Ctrl+Space.
+            if let Event::Key(key) = &mut event
+                && key.code == KeyCode::Char('@') && key.modifiers == KeyModifiers::CONTROL
+            {
+                key.code = KeyCode::Char(' ');
+            }
             if let Event::Paste(text) = &mut event {
                 // Some terminals send just CR for pasted line breaks.
                 if text.contains('\r') && !text.contains('\n') {
