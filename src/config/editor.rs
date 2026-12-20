@@ -11,7 +11,6 @@ use crate::{config, fatal_error, PLUGIN_BOOTSTRAP, PLUGIN_MANAGER, PLUGIN_NETWOR
 use kaolinite::utils::{get_absolute_path, get_cwd, get_file_ext, get_file_name};
 use kaolinite::Loc;
 use mlua::prelude::*;
-#[cfg(not(target_os = "windows"))]
 use std::collections::HashMap;
 
 use std::{fs, io, path::Path};
@@ -700,9 +699,20 @@ impl LuaUserData for Editor {
             Ok(())
         });
 
-        methods.add_method(
+        methods.add_method_mut(
             "read_dir",
             |lua, editor, (path, icons): (String, Option<bool>)| {
+                // Resolve the directory once, without opening each entry to read its modeline.
+                let mut open = HashMap::new();
+                if icons.unwrap_or(false) && let Some(dir) = get_absolute_path(&path) {
+                    editor.files.for_each_file_mut(&mut |file| {
+                        if let (Some(name), Some(kind)) = (&file.doc.file_name, &file.file_type)
+                            && Path::new(name).parent() == Some(Path::new(&dir))
+                        {
+                            open.insert(get_file_name(name).unwrap_or_default(), kind.clone());
+                        }
+                    });
+                }
                 let document = config!(editor.config, document);
                 let entries = lua.create_table()?;
                 for entry in fs::read_dir(path)?.flatten() {
@@ -720,7 +730,8 @@ impl LuaUserData for Editor {
                     }
                     if !dir
                         && icons.unwrap_or(false)
-                        && let Some(kind) = document.file_types.identify_from_path(name)
+                        && let Some(kind) = open.remove(entry.file_name().to_string_lossy().as_ref())
+                            .or_else(|| document.file_types.identify_from_path(name))
                     {
                         row.set("icon", kind.icon)?;
                         row.set("color", kind.color)?;
@@ -910,15 +921,12 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("set_file_type", |_, editor, name: String| {
-            if let Some(actual_doc) = editor.try_doc() {
+            if let Some(file) = editor.files.get_mut(&editor.ptr) {
                 let doc = config!(editor.config, document);
                 if let Some(file_type) = doc.file_types.get_name(&name) {
-                    let mut highlighter = file_type.get_highlighter(&editor.config, 4);
-                    highlighter.run(&actual_doc.lines);
-                    if let Some(file) = editor.files.get_mut(editor.ptr.clone()) {
-                        file.highlighter = highlighter;
-                        file.file_type = Some(file_type);
-                    }
+                    file.file_type = Some(file_type);
+                    file.explicit_type = true;
+                    file.reset_highlighter(&editor.config);
                 } else {
                     editor.feedback = Feedback::Error(format!("Invalid file type: {name}"));
                 }

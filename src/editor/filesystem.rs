@@ -59,8 +59,21 @@ impl FileContainer {
         self.doc.file_name = Some(path);
         let document = config!(config, document);
         self.doc.set_tab_width(document.tab_width);
+        self.explicit_type = false;
         self.file_type = document.file_types.identify(&mut self.doc);
         self.reset_highlighter(config);
+    }
+
+    fn save(&mut self, config: &Config) -> kaolinite::event::Result<()> {
+        self.doc.save()?;
+        if !self.explicit_type {
+            let kind = config!(config, document).file_types.identify(&mut self.doc);
+            if kind.as_ref().map(|t| &t.name) != self.file_type.as_ref().map(|t| &t.name) {
+                self.file_type = kind;
+                self.reset_highlighter(config);
+            }
+        }
+        Ok(())
     }
 
     pub fn reset_highlighter(&mut self, config: &Config) {
@@ -171,6 +184,7 @@ impl Editor {
             doc,
             highlighter,
             file_type,
+            explicit_type: false,
         };
         Ok(file)
     }
@@ -220,7 +234,8 @@ impl Editor {
 
     /// Save the document to disk.
     pub fn save(&mut self) -> Result<()> {
-        if let Some(doc) = self.try_doc_mut() {
+        if let Some(file) = self.files.get_mut(&self.ptr) {
+            let doc = &file.doc;
             if doc.file_name.is_none() && !doc.info.read_only {
                 return self.save_as();
             }
@@ -229,7 +244,7 @@ impl Editor {
                 return Ok(());
             }
             // Perform the save
-            doc.save()?;
+            file.save(&self.config)?;
             // All done
             self.feedback = Feedback::Info("Document saved successfully".to_string());
         }
@@ -291,14 +306,13 @@ impl Editor {
         let mut saved = 0;
         let mut failures = Vec::new();
         self.files.for_each_file_mut(&mut |file| {
-            let doc = &mut file.doc;
-            if doc.is_saved() {
+            if file.doc.is_saved() {
                 return;
             }
-            match doc.save() {
+            match file.save(&self.config) {
                 Ok(()) => saved += 1,
                 Err(err) => {
-                    let name = doc.file_name.as_deref().and_then(get_file_name).unwrap_or_else(|| "[unnamed]".into());
+                    let name = file.doc.file_name.as_deref().and_then(get_file_name).unwrap_or_else(|| "[unnamed]".into());
                     let reason = match err {
                         KError::NoFileName => "use Save As".into(),
                         KError::ReadOnlyFile => "read only".into(),

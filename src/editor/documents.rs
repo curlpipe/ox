@@ -346,6 +346,7 @@ pub struct FileContainer {
     pub highlighter: Highlighter,
     /// File type (stores which file type this file is)
     pub file_type: Option<FileType>,
+    pub explicit_type: bool,
 }
 
 impl Default for FileContainer {
@@ -354,6 +355,7 @@ impl Default for FileContainer {
             doc: Document::new(Size { w: 10, h: 10 }),
             highlighter: Highlighter::new(4),
             file_type: None,
+            explicit_type: false,
         }
     }
 }

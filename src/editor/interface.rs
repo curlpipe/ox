@@ -132,6 +132,14 @@ impl Editor {
             return Ok(());
         }
         self.needs_rerender = false;
+        let changed = std::mem::take(&mut self.config.syntax_highlighting.borrow_mut::<SH>().unwrap().changed);
+        if !changed.is_empty() {
+            self.files.for_each_file_mut(&mut |file| {
+                if file.file_type.as_ref().is_some_and(|kind| changed.contains(&kind.name)) {
+                    file.reset_highlighter(&self.config);
+                }
+            });
+        }
         // Get size information
         let size = size()?;
         self.push_down = usize::from(size.h >= 3 && config!(self.config, tab_line).enabled);

@@ -245,6 +245,10 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
     match error {
         // All good
         Ok(()) => (),
+        // Native Lua methods wrap the actionable error in a callback traceback.
+        Err(mlua::Error::CallbackError { cause, .. }) => {
+            handle_lua_error(key_str, Err((*cause).clone()), feedback);
+        }
         // Handle a runtime error
         Err(RuntimeError(msg)) => {
             let msg = msg.split('\n').collect::<Vec<&str>>();
@@ -369,6 +373,7 @@ fn initialise_buffers(
                 file.highlighter = kind.get_highlighter(&editor.config, tab_width);
                 file.highlighter.run(&file.doc.lines);
                 file.file_type = Some(kind.clone());
+                file.explicit_type = true;
             }
         }
     }

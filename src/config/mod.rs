@@ -377,8 +377,19 @@ impl FromLua for FileTypes {
     fn from_lua(value: LuaValue, _: &Lua) -> std::result::Result<Self, LuaError> {
         let mut result = vec![];
         if let LuaValue::Table(table) = value {
-            table.for_each::<String, LuaTable>(|name, info| {
-                let icon = info.get::<String>("icon")?;
+            for entry in table.pairs::<String, LuaValue>() {
+                let Ok((name, value)) = entry else {
+                    issue_warning("Skipping file type with invalid name");
+                    continue;
+                };
+                let LuaValue::Table(info) = value else {
+                    issue_warning(&format!("Skipping file type {name}: expected a table"));
+                    continue;
+                };
+                let (Ok(icon), Ok(color)) = (info.get::<String>("icon"), info.get::<String>("color")) else {
+                    issue_warning(&format!("Skipping file type {name}: expected icon and color"));
+                    continue;
+                };
                 let list = |key| {
                     let Ok(values) = info.get::<LuaTable>(key) else {
                         return Vec::new();
@@ -390,8 +401,11 @@ impl FromLua for FileTypes {
                 };
                 let extensions = list("extensions");
                 let files = list("files");
-                let modelines = list("modelines").into_iter().map(Into::into).collect();
-                let color = info.get::<String>("color")?;
+                let modelines = list("modelines").into_iter().filter_map(|pattern| {
+                    synoptic::Regex::new(&format!(r"^(?:{pattern})\s*$")).map_err(|_| {
+                        issue_warning(&format!("Invalid modeline for {name}: {pattern:?}"));
+                    }).ok()
+                }).collect();
                 result.push(FileType {
                     name,
                     icon,
@@ -400,8 +414,7 @@ impl FromLua for FileTypes {
                     modelines,
                     color,
                 });
-                Ok(())
-            })?;
+            }
         }
         // Lua table iteration is unordered. Break ties within a match category by type name.
         result.sort_unstable_by(|a, b| a.name.cmp(&b.name));

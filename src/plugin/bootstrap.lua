@@ -606,7 +606,7 @@ file_types = {
         icon = " ",
         files = {},
         extensions = {"js", "mjs", "cjs"},
-        modelines = {"#!\\s*/usr/bin/(env )?node"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?node(?:\\s+.*)?"},
         color = "yellow",
     },
     ["Julia"] = {
@@ -648,7 +648,7 @@ file_types = {
         icon = " ",
         files = {".oxrc"},
         extensions = {"lua"},
-        modelines = {"#!\\s*/usr/bin/(env )?lua"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?lua(?:\\d+(?:\\.\\d+)?)?(?:\\s+.*)?"},
         color = "darkblue",
     },
     ["LiveScript"] = {
@@ -822,8 +822,8 @@ file_types = {
     ["Python"] = {
         icon = " ",
         files = {},
-        extensions = {"py", "pyw"},
-        modelines = {"#!\\s*/usr/bin/(env )?python3?"},
+        extensions = {"py", "pyw", "pyi"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?python(?:[23](?:\\.\\d+)?)?(?:\\s+.*)?"},
         color = "lightblue",
     },
     ["Cython"] = {
@@ -888,7 +888,7 @@ file_types = {
         extensions = {"sh", "bash", "bash_profile", "bashrc"},
         modelines = {
             "#!\\s*/(?:usr/)?bin/(?:sh|bash)(?:\\s+.*)?",
-            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?bash(?:\\s+.*)?",
+            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?(?:sh|bash)(?:\\s+.*)?",
         },
         color = "grey",
     },

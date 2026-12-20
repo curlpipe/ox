@@ -4,34 +4,7 @@ use crate::editor::Config;
 use kaolinite::utils::get_file_name;
 use kaolinite::Document;
 use std::path::Path;
-use std::sync::OnceLock;
 use synoptic::{from_extension, Highlighter, Regex};
-
-/// A configured modeline regex, compiled on its first use and reused on later opens.
-#[derive(Debug, Clone)]
-pub struct Modeline {
-    pattern: String,
-    regex: OnceLock<Option<Regex>>,
-}
-
-impl From<String> for Modeline {
-    fn from(pattern: String) -> Self {
-        Self {
-            pattern,
-            regex: OnceLock::new(),
-        }
-    }
-}
-
-impl Modeline {
-    fn matches(&self, line: &str) -> bool {
-        let regex = self.regex.get_or_init(|| Regex::new(&format!("^(?:{})\\s*$", self.pattern)).ok());
-        match regex {
-            Some(regex) => regex.is_match(line),
-            None => false,
-        }
-    }
-}
 
 /// A struct to store different file types and provide utilities for finding the correct one
 #[derive(Default, Debug, Clone)]
@@ -59,7 +32,7 @@ impl FileTypes {
         let first_line = doc.lines.first()?;
         for file_type in &self.types {
             for modeline in &file_type.modelines {
-                if modeline.matches(first_line) {
+                if modeline.is_match(first_line) {
                     return Some(file_type.clone());
                 }
             }
@@ -123,7 +96,7 @@ pub struct FileType {
     /// The extensions that files of this type have
     pub extensions: Vec<String>,
     /// The modelines that files of this type have
-    pub modelines: Vec<Modeline>,
+    pub modelines: Vec<Regex>,
     /// The colour associated with this file type
     pub color: String,
 }
@@ -146,7 +119,9 @@ impl FileType {
     pub fn get_highlighter(&self, config: &Config, tab_width: usize) -> Highlighter {
         if let Some(highlighter) = config!(config, syntax).user_rules.get(&self.name) {
             // The user has defined their own syntax highlighter for this file type
-            highlighter.clone()
+            let mut highlighter = highlighter.clone();
+            highlighter.tab_width = tab_width;
+            highlighter
         } else {
             // The user hasn't defined their own syntax highlighter, use synoptic builtins
             for ext in &self.extensions {

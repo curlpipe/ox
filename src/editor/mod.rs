@@ -114,12 +114,13 @@ impl Editor {
         // Load all the lines within viewport into the document
         doc.load_to(size.h);
         // Update in the syntax highlighter
-        let mut highlighter = Highlighter::new(4);
+        let mut highlighter = Highlighter::new(doc.tab_width);
         highlighter.run(&doc.lines);
         // Add document to documents
         let file = FileContainer {
             highlighter,
             file_type: Some(FileType::default()),
+            explicit_type: false,
             doc,
         };
         if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
