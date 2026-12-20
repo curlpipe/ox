@@ -1,5 +1,5 @@
 --[[
-Bracket Pairs v0.8
+Bracket Pairs v0.9
 
 Automatically insert and delete brackets and quotes where appropriate
 Also helps when you want to pad out brackets and quotes with whitespace
@@ -49,9 +49,13 @@ function autopairs:in_pair()
 end
 
 -- Automatically delete end pair if user deletes corresponding start pair
-local pair_before_backspace
+local pair_before_backspace, padding
+event_mapping["*"] = function() padding = nil end
 event_mapping["before:backspace"] = function()
-    pair_before_backspace = autopairs:in_pair() and editor.cursor or nil
+    local cursor = editor.cursor
+    local padded = padding and cursor and cursor.x == padding.x and cursor.y == padding.y
+        and editor:get_line() == padding.line and editor.selection.x == cursor.x and editor.selection.y == cursor.y
+    pair_before_backspace = (padded or autopairs:in_pair()) and cursor or nil
 end
 event_mapping["backspace"] = function()
     local previous, cursor = pair_before_backspace, editor.cursor
@@ -72,6 +76,7 @@ event_mapping["space"] = function()
     if previous and cursor and cursor.y == previous.y and cursor.x == previous.x + 1 then
         editor:insert(" ")
         editor:move_left()
+        padding = {x = editor.cursor.x, y = editor.cursor.y, line = editor:get_line()}
     end
 end
 

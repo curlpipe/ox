@@ -1,5 +1,5 @@
 --[[
-Auto Indent v0.14
+Auto Indent v0.15
 
 Helps you when programming by guessing where indentation should go
 and then automatically applying these guesses as you program
@@ -25,16 +25,21 @@ end
 
 -- Determine if the line causes an indent when return is pressed on the end
 function autoindent:causes_indent(y)
+    if editor.document_type == "Python" then
+        if y < 1 then return false end
+        local line = editor:get_line_at(y)
+        -- Mask quoted strings before removing a trailing comment.
+        line = line:gsub("\\.", "_"):gsub('"[^"]*"', "_"):gsub("'[^']*'", "_"):gsub("#.*", "")
+        return line:match("[:{%(%[]%s*$") ~= nil
+    end
     -- Always indent on open brackets
     local is_bracket = self:ends(y, "%{") or self:ends(y, "%[") or self:ends(y, "%(")
     if is_bracket then return true end
     -- Language specific additions
-    if editor.document_type == "Python" then
-        if self:ends(y, ":") then return true end
-    elseif editor.document_type == "Ruby" then
+    if editor.document_type == "Ruby" then
         if self:ends(y, "do") then return true end
     elseif editor.document_type == "Lua" then
-        local func = self:ends(y, "%)") and (self:starts(y, "function") or self:starts(y, "local function"))
+        local func = self:ends(y, "%)") and (self:starts(y, "%s*function") or self:starts(y, "%s*local%s+function"))
         local func = func or self:ends(y, "function%([^)]*%)")
         if self:ends(y, "else") or self:ends(y, "do") or self:ends(y, "then") or func then return true end
     elseif editor.document_type == "Haskell" then
@@ -184,7 +189,7 @@ event_mapping["enter"] = function()
 end
 
 -- For each ascii characters and punctuation
-was_dedenting = false
+local was_dedenting, dedented
 for i = 32, 126 do
     local char = string.char(i)
     -- ... excluding the global event binding
@@ -199,9 +204,23 @@ for i = 32, 126 do
         event_mapping[char] = function()
             -- Dedent where appropriate
             if editor.cursor ~= nil then
-                if autoindent:causes_dedent(editor.cursor.y) and not was_dedenting then
-                    local new_level = autoindent:get_indent(editor.cursor.y) - 1
-                    autoindent:set_indent(editor.cursor.y, new_level)
+                local y = editor.cursor.y
+                local previous = dedented
+                dedented = nil
+                if autoindent:causes_dedent(y) and not was_dedenting then
+                    local indent = autoindent:get_indent(y)
+                    local prefix = editor:get_line():match("^[ \t]*")
+                    autoindent:set_indent(y, indent - 1)
+                    if indent > 0 and char:match("%a") then
+                        local line = editor:get_line()
+                        dedented = {y = y, line = line, removed = prefix:sub(#line:match("^[ \t]*") + 1)}
+                    end
+                elseif previous and previous.y == y and char:match("[%w_]")
+                    and editor:get_line() == previous.line .. char then
+                    -- A transient keyword prefix became an identifier.
+                    local x = editor.cursor.x
+                    editor:insert_at(previous.removed, #previous.line:match("^%s*"), y)
+                    editor:move_to(x + #previous.removed, y)
                 end
             end
         end

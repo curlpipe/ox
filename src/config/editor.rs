@@ -761,7 +761,7 @@ impl LuaUserData for Editor {
             Err(OxError::Cancelled) => Ok(None),
             Err(err) => Err(LuaError::external(err)),
         });
-        methods.add_method("absolute_path", |_, _, path: String| {
+        methods.add_function("absolute_path", |_, (_, path): (LuaAnyUserData, String)| {
             Ok(get_absolute_path(&path).or_else(|| {
                 std::path::absolute(path).ok().map(|path| path.to_string_lossy().into_owned())
             }))

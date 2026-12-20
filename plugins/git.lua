@@ -39,7 +39,8 @@ function git:refresh_status()
             self.branch, self.status = "", {}
             return
         end
-        self.branch = shell:output("git rev-parse --abbrev-ref HEAD")
+        local branch, code = shell:output({"git", "rev-parse", "--abbrev-ref", "HEAD"})
+        self.branch = code == 0 and branch or ""
         local status_output = shell:output({"git", "status", "--porcelain", "-z"})
         local status = {}
         local entries = status_output:gmatch("([^%z]+)%z")
@@ -62,8 +63,9 @@ function git:refresh_status()
             -- M = modified, S = staged
             if staged_status ~= " " and staged_status ~= "?" then
                 status[file_name] = staged
-            elseif unstaged_status ~= " " or unstaged_status == "?" then
-                status[file_name] = modified
+            end
+            if unstaged_status ~= " " then
+                status[file_name] = (status[file_name] or "") .. modified
             end
         end
         self.status = status
@@ -110,7 +112,7 @@ end
 
 function git_branch()
     git:refresh_status()
-    if git.branch == "" or git.branch:match("fatal") then
+    if git.branch == "" then
         return "N/A"
     else
         return git.branch:gsub("[\r\n]+", "")

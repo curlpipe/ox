@@ -84,7 +84,7 @@ fn binary(shell: &Table, names: &[&str], prefix: &str) -> Option<PathBuf> {
     None
 }
 
-fn helper(lua: &Lua, file: &str, script: &str, supported: bool, tips: &mut Vec<String>) {
+fn helper(lua: &Lua, file: &str, script: &str, tips: &mut Vec<String>) {
     let Ok(dir) = lua.globals().get::<String>("plugin_path") else {
         return;
     };
@@ -95,7 +95,7 @@ fn helper(lua: &Lua, file: &str, script: &str, supported: bool, tips: &mut Vec<S
         _ => "empty or unreadable",
     };
     println!("  {file} helper: {} ({status})", absolute(&path));
-    if supported && status != "OK" {
+    if status != "OK" {
         tips.push(format!(
             "Check that {file} can write {script} in the plugin directory."
         ));
@@ -103,7 +103,7 @@ fn helper(lua: &Lua, file: &str, script: &str, supported: bool, tips: &mut Vec<S
 }
 
 const PYTHON_PLUGINS: [(&str, &str, &str, Option<&str>); 3] = [
-    ("emmet.lua", "emmet", "py-emmet", Some("oxemmet.py")),
+    ("emmet.lua", "emmet", "py-emmet", None),
     ("live_html.lua", "flask", "Flask", Some("livehtml.py")),
     ("discord_rpc.lua", "discordrpc", "discord-rpc", None),
 ];
@@ -125,9 +125,7 @@ pub fn requirements(configured: &BTreeSet<String>, tips: &mut Vec<String>) {
             tips.push(format!(
                 "{file}: background processes are unsupported on Windows."
             ));
-        } else if find("python").is_none()
-            && (file == "discord_rpc.lua" || find("python3").is_none())
-        {
+        } else if find("python").is_none() && find("python3").is_none() {
             tips.push(format!("Check Python on PATH for {file}."));
         }
     }
@@ -139,26 +137,18 @@ fn python(lua: &Lua, shell: &Table, configured: &BTreeSet<String>, tips: &mut Ve
         if !configured.contains(file) {
             continue;
         }
-        let supported = !cfg!(windows) || file == "emmet.lua";
-        if !supported {
+        if cfg!(windows) && file != "emmet.lua" {
             println!("  {file}: background processes are unsupported on Windows");
-            if script.is_none() {
-                continue;
-            }
+            continue;
         }
         if let Some(script) = script {
-            helper(lua, file, script, supported, tips);
+            helper(lua, file, script, tips);
         }
         let Some(exe) = python.as_ref().and_then(|p| p.to_str()) else {
             println!("  {file} Python module {module}: unchecked");
-            if supported {
-                tips.push(format!("Check Python on PATH for {file}."));
-            }
+            tips.push(format!("Check Python on PATH for {file}."));
             continue;
         };
-        if file == "discord_rpc.lua" && find("python").is_none() {
-            tips.push("Make python available on PATH for discord_rpc.lua.".into());
-        }
         // Check the helpers' imports without loading third-party code.
         let standard = match file {
             "emmet.lua" => "sys re",
@@ -173,9 +163,7 @@ for name in [sys.argv[1]] + sys.argv[2].split():
         let label = format!("{file} Python module {module}");
         let Some(result) = output(shell, &[exe, "-c", probe, module, standard]) else {
             println!("  {label}: unchecked");
-            if supported {
-                tips.push(format!("Check the Python environment for {file}."));
-            }
+            tips.push(format!("Check the Python environment for {file}."));
             continue;
         };
         let present = |name: &str| {
@@ -183,12 +171,8 @@ for name in [sys.argv[1]] + sys.argv[2].split():
                 .lines()
                 .any(|line| line.strip_suffix(" True") == Some(name))
         };
-        if supported || present(module) {
-            report(&label, present(module));
-        } else {
-            println!("  {label}: missing");
-        }
-        if supported && !present(module) {
+        report(&label, present(module));
+        if !present(module) {
             tips.push(format!("Install {package} for {file}."));
         }
         let missing: Vec<_> = standard
@@ -200,9 +184,7 @@ for name in [sys.argv[1]] + sys.argv[2].split():
                 "  {file} missing Python standard modules: {}",
                 missing.join(", ")
             );
-            if supported {
-                tips.push(format!("Check the Python standard library for {file}."));
-            }
+            tips.push(format!("Check the Python standard library for {file}."));
         }
     }
 }

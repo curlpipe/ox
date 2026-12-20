@@ -330,6 +330,9 @@ fn inventory(
             configured.insert(file);
         }
     }
+    if configured.contains("emmet.lua") && !configured.contains("autoindent.lua") {
+        tips.push("Enable autoindent.lua for emmet.lua.".into());
+    }
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .map(PathBuf::from);

@@ -1,7 +1,16 @@
 -- Code for running and processing plug-ins
 
+local loaded, failure = {}
 for _, path in ipairs(plugins) do
-    run_plugin(dofile, path)
+    local resolved = editor:absolute_path(path) or path
+    if not loaded[resolved] then
+        loaded[resolved] = true
+        local ok, err = pcall(run_plugin, dofile, path)
+        if not ok then
+            event_mapping = {}
+            failure = failure or err
+        end
+    end
 end
 merge_event_mapping()
 
@@ -52,3 +61,5 @@ if plugin_issues then
     print("")
     print("Alternatively, you may silence these warnings\nby removing the load_plugin() lines in your configuration file\nfor the missing plug-ins that are listed above")
 end
+
+if failure then error(failure, 0) end

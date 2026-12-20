@@ -34,8 +34,10 @@ function emmet:expand()
     if not python then
         return editor:display_error("Emmet: can't find python or py-emmet module")
     end
-    local expanded, code = shell:output({python, plugin_path .. "/oxemmet.py", unexpanded})
-    if code ~= 0 or not expanded:find("|", 1, true) then
+    local output, code = shell:output({python, "-c", emmet_expand, unexpanded})
+    local offset, expanded = output:match("^(%d+)\n(.*)$")
+    offset = tonumber(offset)
+    if code ~= 0 or not offset or offset > (utf8.len(expanded) or -1) then
         return editor:display_error("Emmet: could not expand the abbreviation")
     end
     -- Keep track of the level of indentation
@@ -43,27 +45,17 @@ function emmet:expand()
     -- Delete the existing line
     editor:remove_line_at(editor.cursor.y)
     editor:insert_line_at("", editor.cursor.y)
-    local cursor
-    -- Insert the expanded equivalent
-    local lines = {}
-    for line in expanded:gmatch("[^\r\n]+") do
-        table.insert(lines, line)
-    end
-    for i, line in ipairs(lines) do
-        -- Ensure correct indentation
-        autoindent:set_indent(editor.cursor.y, indent_level)
-        local marker = not cursor and line:find("|", 1, true)
-        if marker then
-            local pos = editor.cursor
-            cursor = {x = pos.x + utf8.len(line:sub(1, marker - 1)), y = pos.y}
-            line = line:sub(1, marker - 1) .. line:sub(marker + 1)
+    local cursor, first = nil, true
+    for line in (expanded .. "\n"):gmatch("(.-)\n") do
+        if not first then editor:insert_line() end
+        first = false
+        if line ~= "" then autoindent:set_indent(editor.cursor.y, indent_level) end
+        local length = utf8.len(line)
+        if not cursor and offset <= length then
+            cursor = {x = editor.cursor.x + offset, y = editor.cursor.y}
         end
-        -- Insert rest of line
         editor:insert(line)
-        -- Press return
-        if i ~= #lines then
-            editor:insert_line()
-        end
+        offset = offset - length - 1
     end
     -- Move to suggested cursor position
     if cursor then editor:move_to(cursor.x, cursor.y) end
@@ -111,14 +103,7 @@ def place_cursor(expansion):
     except ValueError:
         return 0
 contents = sys.argv[1]
-expansion = emmet.expand(contents)
+expansion = emmet.expand(contents).replace("\r\n", "\n")
 cursor_loc = place_cursor(expansion) or 0
-expansion = expansion[:cursor_loc] + "|" + expansion[cursor_loc:]
-print(expansion)
+sys.stdout.buffer.write((str(cursor_loc) + "\n" + expansion).encode("utf-8"))
 ]]
-
--- Write the emmet script if not already there
-local script = plugin_path .. path_sep .. "oxemmet.py"
-if not editor:file_exists(script) then
-    editor:write_file(script, emmet_expand)
-end

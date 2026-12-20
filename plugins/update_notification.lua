@@ -1,9 +1,19 @@
--- Update Notification v0.2
+-- Update Notification v0.3
 -- Get the contents of the latest Cargo.toml
 local cargo_latest = http.get("https://raw.githubusercontent.com/curlpipe/ox/refs/heads/master/Cargo.toml")
 -- Extract the version from the build file
-local version = type(cargo_latest) == "string"
-    and cargo_latest:match('version%s*=%s*"(%d+%.%d+%.%d+)"')
+local version
+if type(cargo_latest) == "string" then
+    local package_section = false
+    for line in cargo_latest:gmatch("[^\r\n]+") do
+        if line:match("^%s*%[") then
+            package_section = line:match("^%s*%[package%]") ~= nil
+        elseif package_section then
+            version = line:match('^%s*version%s*=%s*"(%d+%.%d+%.%d+)"')
+            if version then break end
+        end
+    end
+end
 -- Display it to the user
 local function newer(candidate, current)
     local major, minor, patch = candidate:match("^(%d+)%.(%d+)%.(%d+)$")
