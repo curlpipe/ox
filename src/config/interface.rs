@@ -4,7 +4,7 @@ use crate::editor::{Editor, FileContainer};
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Shell;
 use crate::Feedback;
-use kaolinite::utils::{get_absolute_path, get_file_ext, get_file_name};
+use kaolinite::utils::{get_absolute_path, get_file_ext, get_file_name, trim, width};
 use mlua::prelude::*;
 use std::cell::LazyCell;
 use std::result::Result as RResult;
@@ -23,6 +23,31 @@ fn replace_placeholder(template: &mut String, marker: &str, value: &str) {
     if template.contains(marker) {
         *template = template.replace(marker, value);
     }
+}
+
+/// Limit filenames to 60% of the pane, retaining the extension when it fits.
+fn display_name(path: &str, w: usize) -> String {
+    let name = get_file_name(path).unwrap_or_else(|| "[No Name]".to_owned());
+    let limit = (w * 3 / 5).max(4);
+    let len = width(&name, 4);
+    if len <= limit {
+        return name;
+    }
+    let tail = (limit - 3) / 2;
+    let prefix = trim(&name, 0, limit - 3 - tail, 4);
+    let suffix = trim(&name, len - tail, tail, 4);
+    format!("{prefix}...{suffix}")
+}
+
+/// Substitute path components last, in one pass, so braces in names stay literal.
+fn expand_paths(template: &str, path: &str, name: &str, extension: &str, absolute: impl Fn() -> String) -> String {
+    PLACEHOLDER.replace_all(template, |caps: &regex::Captures| match &caps[0] {
+        "{file_name}" => name.to_owned(),
+        "{file_extension}" => extension.to_owned(),
+        "{path}" => path.to_owned(),
+        "{absolute_path}" => absolute(),
+        marker => marker.to_owned(),
+    }).into_owned()
 }
 
 /// Expand callbacks in template order. Each callback may supply the next marker.
@@ -102,6 +127,22 @@ pub struct LineNumbers {
     pub enabled: bool,
     pub padding_left: usize,
     pub padding_right: usize,
+}
+
+impl LineNumbers {
+    pub fn gutter_in(&self, lines: usize, width: usize) -> usize {
+        let gutter = self.gutter(lines);
+        if gutter < width { gutter } else { 0 }
+    }
+
+    /// Include both margins and the separator, even for an empty document.
+    pub fn gutter(&self, lines: usize) -> usize {
+        if !self.enabled {
+            return 0;
+        }
+        let digits = lines.max(1).ilog10() as usize + 1;
+        self.padding_left + digits + self.padding_right + 1
+    }
 }
 
 impl Default for LineNumbers {
@@ -264,29 +305,21 @@ impl Default for TabLine {
 
 impl TabLine {
     /// Take the configuration information and render the tab line
-    pub fn render(&self, lua: &Lua, fc: &FileContainer, fb: &mut Feedback) -> String {
+    pub fn render(&self, lua: &Lua, fc: &FileContainer, fb: &mut Feedback, w: usize) -> String {
         let path = fc.doc.file_name.as_deref().unwrap_or("[No Name]");
         let file_extension = get_file_ext(path);
         let file_extension = file_extension.as_deref().unwrap_or("Unknown");
         let absolute_path = LazyCell::new(|| get_absolute_path(path));
-        let file_name = get_file_name(path);
-        let file_name = file_name.as_deref().unwrap_or("[No Name]");
+        let file_name = display_name(path, w);
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |t| t.icon.as_str());
-        let modified = if fc.doc.is_saved() {
+        let modified = if fc.doc.info.lossy {
+            if fc.doc.is_saved() { "[lossy]" } else { "[lossy][+]" }
+        } else if fc.doc.is_saved() {
             ""
         } else {
             "[+]"
         };
         let mut result = self.format.clone();
-        replace_placeholder(&mut result, "{file_extension}", file_extension);
-        replace_placeholder(&mut result, "{file_name}", file_name);
-        if result.contains("{absolute_path}") {
-            result = result.replace(
-                "{absolute_path}",
-                absolute_path.as_deref().unwrap_or("[No Name]"),
-            );
-        }
-        replace_placeholder(&mut result, "{path}", path);
         replace_placeholder(&mut result, "{modified}", modified);
         replace_placeholder(&mut result, "{icon}", icon);
         // Find functions to call and substitute in
@@ -295,7 +328,9 @@ impl TabLine {
         }) {
             *fb = Feedback::Error(format!("Error occured in tab line: {e:?}"));
         }
-        result
+        expand_paths(&result, path, &file_name, file_extension, || {
+            absolute_path.as_deref().unwrap_or("[No Name]").to_owned()
+        })
     }
 }
 
@@ -339,17 +374,18 @@ impl StatusLine {
     /// Take the configuration information and render the status line
     pub fn render(&self, ptr: &[usize], editor: &Editor, lua: &Lua, w: usize) -> LuaRes<String> {
         let mut result = vec![];
-        let fc = editor.files.get(ptr.to_vec()).unwrap();
+        let fc = editor.files.get(ptr).unwrap();
         let doc = &fc.doc;
         let path = doc.file_name.as_deref().unwrap_or("[No Name]");
         let file_extension = get_file_ext(path);
         let file_extension = file_extension.as_deref().unwrap_or("Unknown");
         let absolute_path = LazyCell::new(|| get_absolute_path(path));
-        let file_name = get_file_name(path);
-        let file_name = file_name.as_deref().unwrap_or("[No Name]");
+        let file_name = display_name(path, w);
         let file_type = fc.file_type.as_ref().map_or("Unknown", |ft| ft.name.as_str());
         let icon = fc.file_type.as_ref().map_or("󰈙 ", |ft| ft.icon.as_str());
-        let modified = if doc.is_saved() {
+        let modified = if doc.info.lossy {
+            if doc.is_saved() { "[lossy]" } else { "[lossy][+]" }
+        } else if doc.is_saved() {
             ""
         } else {
             "[+]"
@@ -358,22 +394,11 @@ impl StatusLine {
         let cursor_x = doc.char_ptr.to_string();
         let line_count = doc.len_lines().to_string();
 
+        let locked = doc.info.read_only.then(|| format!("󰌾 {file_name}"));
+        let file_name = locked.as_deref().unwrap_or(&file_name);
         for part in &self.parts {
             let mut part = part.clone();
-            if doc.info.read_only {
-                replace_placeholder(&mut part, "{file_name}", &format!("󰌾 {file_name}"));
-            } else {
-                replace_placeholder(&mut part, "{file_name}", file_name);
-            }
-            replace_placeholder(&mut part, "{file_extension}", file_extension);
             replace_placeholder(&mut part, "{icon}", icon);
-            replace_placeholder(&mut part, "{path}", path);
-            if part.contains("{absolute_path}") {
-                part = part.replace(
-                    "{absolute_path}",
-                    absolute_path.as_deref().unwrap_or("[No Name]"),
-                );
-            }
             replace_placeholder(&mut part, "{modified}", modified);
             replace_placeholder(&mut part, "{file_type}", file_type);
             replace_placeholder(&mut part, "{cursor_y}", &cursor_y);
@@ -383,14 +408,19 @@ impl StatusLine {
             expand_callbacks(&mut part, lua, || {
                 absolute_path.as_deref().unwrap_or("[No Name]")
             })?;
-            result.push(part);
+            result.push(expand_paths(&part, path, file_name, file_extension, || {
+                absolute_path.as_deref().unwrap_or("[No Name]").to_owned()
+            }));
         }
         let status: Vec<&str> = result.iter().map(String::as_str).collect();
         Ok(match self.alignment {
             StatusAlign::Between => alinio::align::between(status.as_slice(), w),
             StatusAlign::Around => alinio::align::around(status.as_slice(), w),
         }
-        .unwrap_or_else(String::new))
+        .unwrap_or_else(|| {
+            let position = format!("{cursor_y}:{cursor_x}");
+            if position.len() <= w { format!("{position:>w$}") } else { String::new() }
+        }))
     }
 }
 

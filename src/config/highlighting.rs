@@ -15,6 +15,7 @@ type BoundedInterpArgs = (String, String, String, String, String, bool);
 pub struct SyntaxHighlighting {
     pub theme: HashMap<String, Color>,
     pub user_rules: HashMap<String, Highlighter>,
+    pub changed: std::collections::HashSet<String>,
 }
 
 impl Default for SyntaxHighlighting {
@@ -51,6 +52,7 @@ impl Default for SyntaxHighlighting {
         Self {
             theme,
             user_rules: HashMap::default(),
+            changed: Default::default(),
         }
     }
 }
@@ -71,11 +73,18 @@ impl LuaUserData for SyntaxHighlighting {
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
         methods.add_method_mut(
             "keywords",
-            |lua, _, (name, pattern): (String, Vec<String>)| {
+            |lua, _, (name, pattern, whole): (String, Vec<String>, Option<bool>)| {
+                // Preserve regex lists by default. Opt in to literal whole words.
+                let pattern = if whole == Some(true) {
+                    let words: Vec<_> = pattern.iter().map(|word| regex::escape(word)).collect();
+                    format!(r"\b(?:{})\b", words.join("|"))
+                } else {
+                    format!("({})", pattern.join("|"))
+                };
                 let table = lua.create_table()?;
                 table.set("kind", "keyword")?;
                 table.set("name", name)?;
-                table.set("pattern", format!("({})", pattern.join("|")))?;
+                table.set("pattern", pattern)?;
                 Ok(table)
             },
         );
@@ -119,30 +128,30 @@ impl LuaUserData for SyntaxHighlighting {
                 let mut highlighter = Highlighter::new(4);
                 // Add rules one by one
                 for rule_idx in 1..=(rules.len()?) {
-                    // Get rule
-                    let rule = rules.get::<HashMap<String, String>>(rule_idx)?;
-                    // Find type of rule and attatch it to the highlighter
-                    match rule["kind"].as_str() {
-                        "keyword" => {
-                            highlighter.keyword(rule["name"].clone(), &rule["pattern"]);
-                        }
+                    let error = |msg: String| LuaError::runtime(format!("{name} rule {rule_idx}: {msg}"));
+                    let rule = rules.get::<LuaTable>(rule_idx)
+                        .map_err(|_| error("expected a table".into()))?;
+                    let field = |key: &str| rule.get::<String>(key)
+                        .map_err(|_| error(format!("missing or invalid {key}")));
+                    let pattern = |key: &str| {
+                        let value = field(key)?;
+                        synoptic::Regex::new(&value)
+                            .map_err(|_| error(format!("invalid {key} regex {value:?}")))?;
+                        Ok::<_, LuaError>(value)
+                    };
+                    match field("kind")?.as_str() {
+                        "keyword" => highlighter.keyword(field("name")?, &pattern("pattern")?),
                         "bounded" => highlighter.bounded(
-                            rule["name"].clone(),
-                            rule["start"].clone(),
-                            rule["end"].clone(),
-                            rule["escape"] == "true",
+                            field("name")?, pattern("start")?, pattern("end")?, field("escape")? == "true",
                         ),
                         "bounded_interpolation" => highlighter.bounded_interp(
-                            rule["name"].clone(),
-                            rule["start"].clone(),
-                            rule["end"].clone(),
-                            rule["i_start"].clone(),
-                            rule["i_end"].clone(),
-                            rule["escape"] == "true",
+                            field("name")?, pattern("start")?, pattern("end")?,
+                            pattern("i_start")?, pattern("i_end")?, field("escape")? == "true",
                         ),
-                        _ => unreachable!(),
+                        kind => return Err(error(format!("unknown kind {kind:?}"))),
                     }
                 }
+                syntax_highlighting.changed.insert(name.clone());
                 syntax_highlighting.user_rules.insert(name, highlighter);
                 Ok(())
             },

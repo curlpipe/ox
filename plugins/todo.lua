@@ -1,5 +1,5 @@
 --[[
-Todo Lists v0.4
+Todo Lists v0.5
 
 This plug-in will provide todo list functionality on files with the extension .todo
 You can mark todos as done / not done by using the Ctrl + Enter key combination
@@ -71,7 +71,8 @@ end
 
 -- Autoadd empty task when the user presses enter onto a new line
 event_mapping["enter"] = function()
-    if editor.document_type == "Todo" and editor:get_line():match("^%s*$") then
+    if editor.document_type == "Todo" and editor.cursor.y > 1 and editor:get_line():match("^%s*$")
+        and editor:get_line_at(editor.cursor.y - 1):match("^%s*%-%s*%[[ xX]%]%s*%S") then
         editor:insert("- [ ] ")
     end
 end

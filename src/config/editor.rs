@@ -6,16 +6,105 @@ use crate::editor::{Editor, FileContainer, FileLayout};
 use crate::error::OxError;
 #[cfg(not(target_os = "windows"))]
 use crate::pty::Pty;
-use crate::ui::Feedback;
+use crate::ui::{Edge, Feedback};
 use crate::{config, fatal_error, PLUGIN_BOOTSTRAP, PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN};
 use kaolinite::utils::{get_absolute_path, get_cwd, get_file_ext, get_file_name};
 use kaolinite::Loc;
 use mlua::prelude::*;
-#[cfg(not(target_os = "windows"))]
 use std::collections::HashMap;
+
+use std::{fs, io, path::Path};
+
+// Setup and diagnosis use the same file methods before an editor exists.
+pub struct Worker;
+
+impl LuaUserData for Worker {
+    fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
+        file_methods(methods);
+    }
+}
+
+// These functions don't borrow the editor. Plugins can also use them while
+// the editor is loading its configuration.
+fn file_methods<T: LuaUserData, M: LuaUserDataMethods<T>>(methods: &mut M) {
+    methods.add_function("file_exists", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path).is_file())
+    });
+    methods.add_function("is_directory", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path).is_dir())
+    });
+    methods.add_function("parent_path", |_, (_, path): (LuaAnyUserData, String)| {
+        Ok(Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().into_owned()))
+    });
+    methods.add_function("create_path", |_, (owner, path): (LuaAnyUserData, String)| {
+        if owner.is::<Editor>() {
+            owner.borrow::<Editor>()?.check_destination(&path)?;
+        }
+        Ok(Editor::create_path(&path)?)
+    });
+    methods.add_function(
+        "copy_file",
+        |_, (owner, from, to): (LuaAnyUserData, String, String)| {
+            if owner.is::<Editor>() {
+                owner.borrow::<Editor>()?.check_destination(&to)?;
+            }
+            Ok(Editor::copy_file(&from, &to)?)
+        },
+    );
+    methods.add_function(
+        "read_file",
+        |lua, (_, path): (LuaAnyUserData, String)| match fs::read(path) {
+            Ok(data) => Ok(Some(lua.create_string(data)?)),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(err.into()),
+        },
+    );
+    methods.add_function(
+        "write_file",
+        |_, (_, path, data): (LuaAnyUserData, String, LuaString)| {
+            Ok(Editor::write_file(&path, &data.as_bytes())?)
+        },
+    );
+}
+
+// editor:open() keeps its original prompt. Plugins can supply a path and
+// optionally pass false to leave focus in a sidebar after opening a file.
+fn open(
+    lua: &Lua,
+    (owner, path, focus): (LuaAnyUserData, Option<String>, Option<bool>),
+) -> LuaResult<()> {
+    let mut editor = owner.borrow_mut::<Editor>()?;
+    let path = match path {
+        Some(path) => path,
+        None => match editor.path_prompt() {
+            Ok(path) => path,
+            Err(OxError::Cancelled) => return Ok(()),
+            Err(err) => return Err(LuaError::external(err)),
+        },
+    };
+    if std::path::Path::new(&path).is_dir() {
+        editor.open_project(&path).map_err(LuaError::external)?;
+        drop(editor); // Listeners can call the editor themselves.
+        config::project_opened(lua)?;
+    } else if let Err(err) = editor.focus_file(&path) {
+        editor.feedback = Feedback::Error(err.to_string());
+    } else if focus.unwrap_or(true) {
+        editor.splits.focus_editor();
+    }
+    Ok(())
+}
 
 impl LuaUserData for Editor {
     fn add_fields<F: LuaUserDataFields<Self>>(fields: &mut F) {
+        fields.add_field_method_get("project_root", |_, editor| {
+            editor.project_root().map_err(LuaError::external)
+        });
+        fields.add_field_method_set("project_root", |_, editor, path: String| {
+            editor.open_project(&path).map_err(LuaError::external)
+        });
+        fields.add_field_method_get("ui", |_, _| Ok(crate::splits::Ui));
         fields.add_field_method_get("cursor", |_, editor| {
             if let Some(doc) = editor.try_doc() {
                 let loc = doc.char_loc();
@@ -29,9 +118,9 @@ impl LuaUserData for Editor {
         });
         fields.add_field_method_get("selection", |_, editor| {
             if let Some(doc) = editor.try_doc() {
-                let loc = doc.cursor.selection_end;
+                let loc = doc.selection_anchor();
                 Ok(Some(LuaLoc {
-                    x: doc.character_idx(&loc),
+                    x: loc.x,
                     y: loc.y + 1,
                 }))
             } else {
@@ -54,10 +143,10 @@ impl LuaUserData for Editor {
         });
         fields.add_field_method_get("version", |_, _| Ok(VERSION));
         fields.add_field_method_get("current_document_id", |_, editor| {
-            Ok(editor.files.get_atom(editor.ptr.clone()).map(|a| a.1))
+            Ok(editor.files.get_atom(&editor.ptr).map(|a| a.1))
         });
         fields.add_field_method_get("document_count", |_, editor| {
-            Ok(editor.files.get_all(editor.ptr.clone()).len())
+            Ok(editor.files.get_all(&editor.ptr).len())
         });
         fields.add_field_method_get("document_type", |_, editor| {
             Ok(editor
@@ -95,7 +184,8 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        fields.add_field_method_get("cwd", |_, _| Ok(get_cwd()));
+        // Status-line plugins read this while the renderer holds the editor.
+        fields.add_field_function_get("cwd", |_, _| Ok(get_cwd()));
         fields.add_field_method_get("config_path", |_, editor| Ok(editor.config_path.clone()));
         fields.add_field_method_get("macro_recording", |_, editor| {
             Ok(editor.macro_man.recording)
@@ -105,7 +195,7 @@ impl LuaUserData for Editor {
 
     #[allow(clippy::too_many_lines)]
     fn add_methods<M: LuaUserDataMethods<Self>>(methods: &mut M) {
-        // Debugging methods
+        // Debugging and configuration
         methods.add_method_mut("panic", |_, _, msg: String| {
             fatal_error(&msg);
             Ok(())
@@ -199,9 +289,9 @@ impl LuaUserData for Editor {
             editor.plugin_active = false;
             Ok(())
         });
-        methods.add_method_mut("remove_line", |_, editor, ()| {
+        methods.add_method_mut("remove_line", |_, editor, all: Option<bool>| {
             editor.plugin_active = true;
-            if let Err(err) = editor.delete_line() {
+            if let Err(err) = editor.delete_lines(all.unwrap_or(false)) {
                 editor.feedback = Feedback::Error(err.to_string());
             }
             editor.update_highlighter();
@@ -209,12 +299,14 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("remove_word", |_, editor, ()| {
+            let playing = editor.macro_man.playing;
             if let Some(doc) = editor.try_doc_mut() {
                 if doc.info.read_only {
                     return Ok(());
                 }
                 let had_selection = !doc.is_selection_empty();
-                if let Err(error) = doc.delete_word() {
+                let result = if playing { doc.delete_word_grouped() } else { doc.delete_word() };
+                if let Err(error) = result {
                     editor.feedback = Feedback::Error(error.to_string());
                     return Ok(());
                 }
@@ -369,6 +461,12 @@ impl LuaUserData for Editor {
             }
             Ok(())
         });
+        methods.add_method_mut("clear_cursors", |_, editor, ()| {
+            if let Some(doc) = editor.try_doc_mut() {
+                doc.clear_cursors();
+            }
+            Ok(())
+        });
         methods.add_method_mut("cancel_selection", |_, editor, ()| {
             if let Some(doc) = editor.try_doc_mut() {
                 doc.cancel_selection();
@@ -497,7 +595,7 @@ impl LuaUserData for Editor {
                 let y = y.saturating_sub(1);
                 let location = editor.try_doc().unwrap().char_loc();
                 editor.try_doc_mut().unwrap().move_to_y(y);
-                if let Err(err) = editor.delete_line() {
+                if let Err(err) = editor.delete_lines(false) {
                     editor.feedback = Feedback::Error(err.to_string());
                 }
                 editor.try_doc_mut().unwrap().move_to(&location);
@@ -588,7 +686,82 @@ impl LuaUserData for Editor {
                 Ok(None)
             }
         });
-        methods.add_method("absolute_path", |_, _, path: String| {
+        // Files and projects
+        file_methods(methods);
+        methods.add_function("open", open);
+
+        // Ox 0.8.0 configurations call this from their Ctrl+Space binding.
+        methods.add_function("toggle_file_tree", |lua, _: LuaAnyUserData| {
+            let tree: LuaTable = lua.globals().get("file_tree")?;
+            if let Some(toggle) = tree.get::<Option<LuaFunction>>("toggle")? {
+                toggle.call::<()>(())?;
+            }
+            Ok(())
+        });
+
+        methods.add_method_mut(
+            "read_dir",
+            |lua, editor, (path, icons): (String, Option<bool>)| {
+                // Resolve the directory once, without opening each entry to read its modeline.
+                let mut open = HashMap::new();
+                if icons.unwrap_or(false) && let Some(dir) = get_absolute_path(&path) {
+                    editor.files.for_each_file_mut(&mut |file| {
+                        if let (Some(name), Some(kind)) = (&file.doc.file_name, &file.file_type)
+                            && Path::new(name).parent() == Some(Path::new(&dir))
+                        {
+                            open.insert(get_file_name(name).unwrap_or_default(), kind.clone());
+                        }
+                    });
+                }
+                let document = config!(editor.config, document);
+                let entries = lua.create_table()?;
+                for entry in fs::read_dir(path)?.flatten() {
+                    let path = entry.path();
+                    let Some(name) = path.to_str() else { continue };
+                    let row = lua.create_table()?;
+                    row.set("path", name)?;
+                    row.set("name", entry.file_name().to_string_lossy().as_ref())?;
+                    let dir = path.is_dir();
+                    row.set("dir", dir)?;
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        row.set("hidden", entry.metadata().is_ok_and(|m| m.file_attributes() & 2 != 0))?;
+                    }
+                    if !dir
+                        && icons.unwrap_or(false)
+                        && let Some(kind) = open.remove(entry.file_name().to_string_lossy().as_ref())
+                            .or_else(|| document.file_types.identify_from_path(name))
+                    {
+                        row.set("icon", kind.icon)?;
+                        row.set("color", kind.color)?;
+                    }
+                    entries.push(row)?;
+                }
+                Ok(entries)
+            },
+        );
+        methods.add_method("has_unsaved_changes", |_, editor, path: String| {
+            let Some((pane, index)) = editor.files.find_document(&path) else {
+                return Ok(false);
+            };
+            Ok(!editor.files.get_all(pane)[index].doc.is_saved())
+        });
+        methods.add_method_mut("move_path", |_, editor, (from, to): (String, String)| {
+            editor.move_path(&from, &to).map_err(LuaError::external)
+        });
+        methods.add_method_mut("delete_file", |_, editor, path: String| {
+            match editor.delete_file(&path) {
+                Err(OxError::Cancelled) => Ok(false),
+                result => result.map_err(LuaError::external),
+            }
+        });
+        methods.add_method_mut("path_prompt", |_, editor, ()| match editor.path_prompt() {
+            Ok(path) => Ok(Some(path)),
+            Err(OxError::Cancelled) => Ok(None),
+            Err(err) => Err(LuaError::external(err)),
+        });
+        methods.add_function("absolute_path", |_, (_, path): (LuaAnyUserData, String)| {
             Ok(get_absolute_path(&path).or_else(|| {
                 std::path::absolute(path).ok().map(|path| path.to_string_lossy().into_owned())
             }))
@@ -608,12 +781,6 @@ impl LuaUserData for Editor {
         });
         methods.add_method_mut("new", |_, editor, ()| {
             if let Err(err) = editor.new_document() {
-                editor.feedback = Feedback::Error(err.to_string());
-            }
-            Ok(())
-        });
-        methods.add_method_mut("open", |_, editor, ()| {
-            if let Err(err) = editor.open_document() {
                 editor.feedback = Feedback::Error(err.to_string());
             }
             Ok(())
@@ -663,119 +830,55 @@ impl LuaUserData for Editor {
             }
             Ok(())
         });
-        // Split management
-        methods.add_method_mut("open_split_up", |_, editor, file: String| {
-            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
-            if let Ok(fc) = editor.open_fc(&file) {
-                editor.ptr = editor
-                    .files
-                    .open_up(editor.ptr.clone(), FileLayout::Atom(vec![fc], 0));
-                editor.cache_old_ptr(&editor.ptr.clone());
+        // Files and terminals share placement and focus. Only pane creation differs.
+        for (name, edge) in Edge::ALL {
+            methods.add_method_mut(format!("focus_split_{name}"), move |_, editor, ()| {
+                editor.navigate_split(edge);
+                Ok(())
+            });
+            methods.add_method_mut(format!("open_split_{name}"), move |_, editor, file: String| {
+                let fc = match editor.open_fc(&file, false) {
+                    Ok(fc) => fc,
+                    Err(err) => {
+                        editor.feedback = Feedback::Error(err.to_string());
+                        return Ok(false);
+                    }
+                };
+                editor.open_pane(edge, FileLayout::Atom(vec![fc], 0));
                 editor.update_cwd();
                 Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        methods.add_method_mut("open_split_down", |_, editor, file: String| {
-            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
-            if let Ok(fc) = editor.open_fc(&file) {
-                editor.ptr = editor
-                    .files
-                    .open_down(editor.ptr.clone(), FileLayout::Atom(vec![fc], 0));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                editor.update_cwd();
+            });
+            #[cfg(not(target_os = "windows"))]
+            methods.add_method_mut(format!("open_terminal_{name}"), move |_, editor, cmd: Option<String>| {
+                let shell = config!(editor.config, terminal).shell;
+                let Ok(term) = Pty::new(shell) else { return Ok(false) };
+                if let Some(cmd) = cmd {
+                    term.lock().unwrap().silent_run_command(&format!("{cmd}\n"))?;
+                }
+                editor.open_pane(edge, FileLayout::Terminal(term));
                 Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        methods.add_method_mut("open_split_left", |_, editor, file: String| {
-            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
-            if let Ok(fc) = editor.open_fc(&file) {
-                editor.ptr = editor
-                    .files
-                    .open_left(editor.ptr.clone(), FileLayout::Atom(vec![fc], 0));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                editor.update_cwd();
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        methods.add_method_mut("open_split_right", |_, editor, file: String| {
-            if matches!(editor.files.get_raw(editor.ptr.clone()), Some(FileLayout::FileTree)) { return Ok(false); }
-            if let Ok(fc) = editor.open_fc(&file) {
-                editor.ptr = editor
-                    .files
-                    .open_right(editor.ptr.clone(), FileLayout::Atom(vec![fc], 0));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                editor.update_cwd();
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        methods.add_method_mut(
-            "grow_split",
-            |_, editor, (amount, direction): (f64, String)| {
-                match direction.as_str() {
-                    "width" => editor.files.grow_width(&editor.ptr, amount),
-                    "height" => editor.files.grow_height(&editor.ptr, amount),
-                    _ => (),
+            });
+        }
+        for (name, sign) in [("grow_split", 1.0), ("shrink_split", -1.0)] {
+            methods.add_method_mut(name, move |_, editor, (amount, axis): (f64, String)| {
+                if !amount.is_finite() || amount <= 0.0 || !matches!(axis.as_str(), "width" | "height") {
+                    editor.feedback = Feedback::Error("Invalid split size or axis".into());
+                } else if !editor.files.resize(&editor.ptr, axis == "width", amount * sign) {
+                    editor.feedback = Feedback::Error("Cannot resize this split by that amount".into());
                 }
                 Ok(())
-            },
-        );
-        methods.add_method_mut(
-            "shrink_split",
-            |_, editor, (amount, direction): (f64, String)| {
-                match direction.as_str() {
-                    "width" => editor.files.shrink_width(&editor.ptr, amount),
-                    "height" => editor.files.shrink_height(&editor.ptr, amount),
-                    _ => (),
-                }
-                Ok(())
-            },
-        );
-        methods.add_method_mut("focus_split_up", |_, editor, ()| {
-            editor.ptr = FileLayout::move_up(editor.ptr.clone(), &editor.render_cache.span);
-            editor.cache_old_ptr(&editor.ptr.clone());
-            editor.update_cwd();
-            Ok(())
-        });
-        methods.add_method_mut("focus_split_down", |_, editor, ()| {
-            editor.ptr = FileLayout::move_down(editor.ptr.clone(), &editor.render_cache.span);
-            editor.cache_old_ptr(&editor.ptr.clone());
-            editor.update_cwd();
-            Ok(())
-        });
-        methods.add_method_mut("focus_split_left", |_, editor, ()| {
-            let new_ptr = FileLayout::move_left(editor.ptr.clone(), &editor.render_cache.span);
-            let in_file_tree = matches!(
-                editor.files.get_raw(new_ptr.clone()),
-                Some(FileLayout::FileTree)
-            );
-            if in_file_tree {
-                // We are about to enter a file tree, cache where we were (minus the file tree itself)
-                editor.old_ptr = editor.ptr.clone();
-            } else {
-                editor.old_ptr = new_ptr.clone();
-            }
-            if editor.file_tree_is_open() && !editor.old_ptr.is_empty() {
-                editor.old_ptr.remove(0);
-            }
-            editor.ptr = new_ptr;
-            editor.update_cwd();
-            Ok(())
-        });
-        methods.add_method_mut("focus_split_right", |_, editor, ()| {
-            editor.ptr = FileLayout::move_right(editor.ptr.clone(), &editor.render_cache.span);
-            editor.cache_old_ptr(&editor.ptr.clone());
-            editor.update_cwd();
-            Ok(())
-        });
+            });
+        }
         // Searching and replacing
+        methods.add_method_mut("project_search", |lua, editor, ()| {
+            match editor.project_search(lua) {
+                Ok(()) => (),
+                Err(OxError::Cancelled) => editor.feedback = Feedback::None,
+                Err(err) => editor.feedback = Feedback::Error(err.to_string()),
+            }
+            editor.needs_rerender = true;
+            Ok(())
+        });
         methods.add_method_mut("search", |lua, editor, ()| {
             if let Err(err) = editor.search(lua) {
                 editor.feedback = Feedback::Error(err.to_string());
@@ -818,15 +921,12 @@ impl LuaUserData for Editor {
             Ok(())
         });
         methods.add_method_mut("set_file_type", |_, editor, name: String| {
-            if let Some(actual_doc) = editor.try_doc() {
+            if let Some(file) = editor.files.get_mut(&editor.ptr) {
                 let doc = config!(editor.config, document);
                 if let Some(file_type) = doc.file_types.get_name(&name) {
-                    let mut highlighter = file_type.get_highlighter(&editor.config, 4);
-                    highlighter.run(&actual_doc.lines);
-                    if let Some(file) = editor.files.get_mut(editor.ptr.clone()) {
-                        file.highlighter = highlighter;
-                        file.file_type = Some(file_type);
-                    }
+                    file.file_type = Some(file_type);
+                    file.explicit_type = true;
+                    file.reset_highlighter(&editor.config);
                 } else {
                     editor.feedback = Feedback::Error(format!("Invalid file type: {name}"));
                 }
@@ -855,80 +955,6 @@ impl LuaUserData for Editor {
             let _ = editor.render(lua);
             Ok(())
         });
-        // File Tree
-        methods.add_method_mut("toggle_file_tree", |_, editor, ()| {
-            editor.toggle_file_tree();
-            Ok(())
-        });
-        // Terminal
-        #[cfg(not(target_os = "windows"))]
-        methods.add_method_mut("open_terminal_up", |_, editor, cmd: Option<String>| {
-            if let Ok(term) = Pty::new(config!(editor.config, terminal).shell) {
-                if let Some(cmd) = cmd {
-                    term.lock()
-                        .unwrap()
-                        .silent_run_command(&format!("{cmd}\n"))?;
-                }
-                editor.ptr = editor
-                    .files
-                    .open_up(editor.ptr.clone(), FileLayout::Terminal(term));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        #[cfg(not(target_os = "windows"))]
-        methods.add_method_mut("open_terminal_down", |_, editor, cmd: Option<String>| {
-            if let Ok(term) = Pty::new(config!(editor.config, terminal).shell) {
-                if let Some(cmd) = cmd {
-                    term.lock()
-                        .unwrap()
-                        .silent_run_command(&format!("{cmd}\n"))?;
-                }
-                editor.ptr = editor
-                    .files
-                    .open_down(editor.ptr.clone(), FileLayout::Terminal(term));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        #[cfg(not(target_os = "windows"))]
-        methods.add_method_mut("open_terminal_left", |_, editor, cmd: Option<String>| {
-            if let Ok(term) = Pty::new(config!(editor.config, terminal).shell) {
-                if let Some(cmd) = cmd {
-                    term.lock()
-                        .unwrap()
-                        .silent_run_command(&format!("{cmd}\n"))?;
-                }
-                editor.ptr = editor
-                    .files
-                    .open_left(editor.ptr.clone(), FileLayout::Terminal(term));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
-        #[cfg(not(target_os = "windows"))]
-        methods.add_method_mut("open_terminal_right", |_, editor, cmd: Option<String>| {
-            if let Ok(term) = Pty::new(config!(editor.config, terminal).shell) {
-                if let Some(cmd) = cmd {
-                    term.lock()
-                        .unwrap()
-                        .silent_run_command(&format!("{cmd}\n"))?;
-                }
-                editor.ptr = editor
-                    .files
-                    .open_right(editor.ptr.clone(), FileLayout::Terminal(term));
-                editor.cache_old_ptr(&editor.ptr.clone());
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        });
         #[cfg(not(target_os = "windows"))]
         methods.add_method_mut("run_file", |lua, editor, ()| {
             if let Some(doc) = editor.try_doc() {
@@ -949,15 +975,13 @@ impl LuaUserData for Editor {
                     if let Some(cmds) = runcmds.get(&kind) {
                         let RunCommand { compile, run } = cmds;
                         // ...open a terminal...
-                        if let Ok(term) = Pty::new(config!(editor.config, terminal).shell) {
-                            editor.ptr = editor
-                                .files
-                                .open_right(editor.ptr.clone(), FileLayout::Terminal(term));
-                            editor.cache_old_ptr(&editor.ptr.clone());
+                        let shell = config!(editor.config, terminal).shell;
+                        if let Ok(term) = Pty::new(shell) {
+                            editor.open_pane(Edge::Right, FileLayout::Terminal(term));
                             let _ = editor.render(lua);
                             // ...then compile and run the code
                             if let Some(FileLayout::Terminal(term)) =
-                                editor.files.get_raw(editor.ptr.clone())
+                                editor.files.get_raw(&editor.ptr)
                             {
                                 if let Some(compile_cmd) = compile {
                                     let compile_cmd = compile_cmd.replace("{file_path}", &path);
@@ -990,8 +1014,13 @@ impl LuaUserData for Editor {
         });
         // Macro
         methods.add_method_mut("macro_record_start", |_, editor, ()| {
+            let started = !editor.macro_man.recording && !editor.macro_man.playing;
             editor.macro_man.record();
-            Ok(())
+            if !started {
+                let state = if editor.macro_man.recording { "recording" } else { "playing" };
+                editor.feedback = Feedback::Warning(format!("A macro is already {state}"));
+            }
+            Ok(started)
         });
         methods.add_method_mut("macro_record_stop", |_, editor, ()| {
             editor.macro_man.finish();

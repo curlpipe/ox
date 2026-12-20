@@ -8,6 +8,7 @@ use ropey::Rope;
 pub struct Snapshot {
     pub content: Rope,
     pub cursor: Cursor,
+    pub char_ptr: usize,
     pub secondary_cursors: Vec<Loc>,
 }
 
@@ -79,7 +80,7 @@ pub type Result<T> = std::result::Result<T, Error>;
 
 error_set! {
     /// Error enum for handling all possible errors
-    Error = {
+    Error := {
         #[display("I/O error: {0}")]
         Io(std::io::Error),
         #[display("Rope error: {0}")]
@@ -88,8 +89,10 @@ error_set! {
         OutOfRange,
         ReadOnlyFile,
         #[display("File changed on disk. Use Save As to preserve your edits.")]
-        ChangedOnDisk
-    };
+        ChangedOnDisk,
+        #[display("Invalid UTF-8 was replaced. Use Save As to write a UTF-8 copy.")]
+        Lossy
+    }
 }
 
 /// For managing events for purposes of undo and redo
@@ -105,6 +108,7 @@ pub struct EventMgmt {
     pub saved_content: Option<Rope>,
     /// Store the last event to occur (so that we can see if there is a change)
     pub last_event: Option<Event>,
+    pub last_edit: Option<std::time::Instant>,
     /// Flag to force the file not to be with disk (i.e. file only exists in memory)
     pub force_not_with_disk: bool,
 }
@@ -115,6 +119,7 @@ impl Document {
         Snapshot {
             content: self.file.clone(),
             cursor: self.cursor,
+            char_ptr: self.char_ptr,
             secondary_cursors: self.secondary_cursors.clone(),
         }
     }
@@ -125,8 +130,10 @@ impl Document {
         self.secondary_cursors = snapshot.secondary_cursors;
         self.update_eol();
         self.reload_lines();
+        self.char_ptr = snapshot.char_ptr;
+        self.cursor.loc.x = self.display_idx(&self.char_loc());
+        self.cursor.selection_end.x = self.display_idx(&self.selection_anchor());
         self.bring_cursor_in_viewport();
-        self.char_ptr = self.character_idx(&snapshot.cursor.loc);
         self.old_cursor = self.cursor.loc.x;
     }
 
@@ -156,6 +163,8 @@ impl EventMgmt {
 
     /// To be called when a snapshot needs to be registered
     pub fn commit(&mut self, snapshot: Snapshot) {
+        self.last_event = None;
+        self.last_edit = None;
         // Only commit when previous snapshot differs
         let ptr = self.ptr.unwrap_or(0);
         if !self.matches_content(ptr, &snapshot.content) {
@@ -195,6 +204,7 @@ impl EventMgmt {
 
     /// Get previous snapshot to restore to
     pub fn undo(&mut self, snapshot: Snapshot) -> Option<Snapshot> {
+        self.ptr?;
         // Commit pending edits before moving back one entry in history.
         self.commit(snapshot);
         let previous = self.ptr?.checked_sub(1)?;
@@ -210,6 +220,7 @@ impl EventMgmt {
             self.clear_redo();
         }
         let next = self.history.get(ptr + 1)?.clone();
+        self.last_event = None;
         self.ptr = Some(ptr + 1);
         Some(next)
     }

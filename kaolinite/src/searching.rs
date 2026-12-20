@@ -90,7 +90,7 @@ impl Searcher {
     }
 
     /// Convert the capture's byte offset into a document character offset.
-    fn character_match(capture: regex::Match<'_>, st: &str) -> Match {
+    pub fn character_match(capture: regex::Match<'_>, st: &str) -> Match {
         Match {
             loc: Loc::at(Self::raw_to_char(capture.start(), st), 0),
             text: capture.as_str().to_string(),

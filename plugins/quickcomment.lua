@@ -1,5 +1,5 @@
 --[[
-Quickcomment v0.4
+Quickcomment v0.5
 
 A plug-in to help you comment and uncomment lines quickly
 ]]--
@@ -49,6 +49,7 @@ function quickcomment:comment(y)
     editor:insert_at(opening .. " ", #indent, y)
     if old_x >= #indent then old_x = old_x + utf8.len(opening) + 1 end
     editor:move_to(old_x, y)
+    return #indent, #opening + 1
 end
 
 function quickcomment:uncomment(y)
@@ -70,11 +71,15 @@ function quickcomment:uncomment(y)
     for _ = 1, utf8.len(prefix) do editor:remove_at(#indent, y) end
     if old_x >= #indent then old_x = math.max(#indent, old_x - utf8.len(prefix)) end
     editor:move_to(old_x, y)
+    return #indent, -#prefix
 end
 
 function quickcomment:is_commented(y)
     local opening, closing = self:comment_start()
     local body = editor:get_line_at(y):match("^[ \t]*(.*)$")
+    if opening == "REM" then
+        return body:upper():match("^REM%f[%s%z]") ~= nil
+    end
     if body:sub(1, #opening) ~= opening then return false end
     if closing then body = body:gsub("[ \t]+$", "") end
     return not closing or (#body >= #opening + #closing and body:sub(-#closing) == closing)
@@ -92,26 +97,40 @@ event_mapping["alt_c"] = function()
     local cursor = editor.cursor
     local select = editor.selection
     if not cursor or not select then return end
-    editor:commit()
-    local no_select = select.x == cursor.x and select.y == cursor.y
-    if no_select then
-        quickcomment:toggle_comment(editor.cursor.y)
-    else
-        -- toggle comments on a group of lines
-        if cursor.y > select.y then
-            for line = select.y, cursor.y do
-                editor:move_to(0, line)
-                quickcomment:toggle_comment(editor.cursor.y)
-            end
-        else
-            for line = cursor.y, select.y do
-                editor:move_to(0, line)
-                quickcomment:toggle_comment(editor.cursor.y)
+    local first, last = select, cursor
+    if first.y > last.y then first, last = last, first end
+    local start, finish = first.y, last.y
+    if finish > start and last.x == 0 then finish = finish - 1 end
+    finish = math.min(finish, editor.document_length)
+    if start == 1 and editor:get_line_at(1):match("^#!") then start = 2 end
+    if start > finish then return end
+
+    -- Choose one action for the range and validate it before editing.
+    local _, closing = quickcomment:comment_start()
+    local uncomment = true
+    for y = start, finish do
+        if not quickcomment:is_commented(y) then
+            uncomment = false
+            if closing and editor:get_line_at(y):find(closing, 1, true) then
+                return editor:display_error("QuickComment: the line contains a comment terminator")
             end
         end
-        editor:move_to(cursor.x, cursor.y)
-        editor:select_to(select.x, select.y)
     end
+    editor:commit()
+    for y = start, finish do
+        if uncomment or not quickcomment:is_commented(y) then
+            local change = uncomment and quickcomment.uncomment or quickcomment.comment
+            local indent, delta = change(quickcomment, y)
+            for _, point in ipairs({cursor, select}) do
+                if point.y == y and point.x >= indent then
+                    point.x = math.max(indent, point.x + delta)
+                end
+            end
+        end
+    end
+    editor:move_to(select.x, select.y)
+    editor:select_to(cursor.x, cursor.y)
     -- Avoid weird behaviour with cursor moving up and down
     editor:cursor_snap()
+    editor:commit()
 end

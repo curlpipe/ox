@@ -1,5 +1,5 @@
 --[[
-Git v0.6
+Git v0.7
 
 A plug-in for git integration that provides features to: 
  - Choose which files to add to a commit
@@ -29,7 +29,7 @@ function git:repo_path()
 end
 
 function git:refresh_status()
-    local cwd = get_cwd()
+    local cwd = editor.cwd
     local duration_since_update = self.last_update and os.difftime(os.time(), self.last_update)
     if self.cwd ~= cwd or not duration_since_update or duration_since_update > 10 then
         self.cwd = cwd
@@ -39,7 +39,8 @@ function git:refresh_status()
             self.branch, self.status = "", {}
             return
         end
-        self.branch = shell:output("git rev-parse --abbrev-ref HEAD")
+        local branch, code = shell:output({"git", "rev-parse", "--abbrev-ref", "HEAD"})
+        self.branch = code == 0 and branch or ""
         local status_output = shell:output({"git", "status", "--porcelain", "-z"})
         local status = {}
         local entries = status_output:gmatch("([^%z]+)%z")
@@ -62,8 +63,9 @@ function git:refresh_status()
             -- M = modified, S = staged
             if staged_status ~= " " and staged_status ~= "?" then
                 status[file_name] = staged
-            elseif unstaged_status ~= " " or unstaged_status == "?" then
-                status[file_name] = modified
+            end
+            if unstaged_status ~= " " then
+                status[file_name] = (status[file_name] or "") .. modified
             end
         end
         self.status = status
@@ -110,7 +112,7 @@ end
 
 function git_branch()
     git:refresh_status()
-    if git.branch == "" or git.branch:match("fatal") then
+    if git.branch == "" then
         return "N/A"
     else
         return git.branch:gsub("[\r\n]+", "")

@@ -231,6 +231,16 @@ If you're interested in finding out all the key bindings on offer, click [here](
 
 Now you've exited Ox, let's check out some command line options.
 
+### Projects
+
+Open a folder with `ox ./my-project` or enter its path with **Ctrl+O**. Opening a file directly uses the nearest enclosing repository or build manifest. Without one, Ox starts in the file's folder and steps past common folders such as `src`, `tests` and `build`.
+
+**Ctrl+Space** toggles the file tree (included by default). Opening files keeps the same project root. Use **Ctrl+Enter** on a folder or open `..` to change the root for both the tree and search.
+
+Press **Ctrl+Shift+F** to search the project, or **Ctrl+K** and run `project_search` if your terminal sends Ctrl+F for both shortcuts. Type text or a regular expression and press **Enter**. Cycle through matches with the arrow keys, press **Enter** to open the selected match, or **Esc** to cancel.
+
+Search includes unsaved changes in named files and shows up to 10,000 matches. It skips symlinks and common metadata, dependency and cache directories such as `.git`, `node_modules` and `target`.
+
 ### CLI
 
 You can open files straight from the command line like this:
@@ -250,6 +260,16 @@ ox --help
 This provides everything you need to know to do some basic editing, but there is so much more you can take advantage of, from plug-ins to opening multiple files on the same screen, to using the built-in terminal and using the file tree to manage your project.
 
 If you are curious in learning more, click [here](https://github.com/curlpipe/ox/wiki) to access the wiki where you will be introduced to all the wide range of features and really make your experience smooth like butter 🧈.
+
+## Diagnosing problems
+
+Run `ox --diagnose` in the affected terminal.
+
+Ox prints a report and exits without opening the editor.
+
+This will do in-depth checks including checking plugin API connectivity, installation correctness, outdated versions, terminal configuration etc.
+
+If you are having issues, please follow the diagnosis advice provided to help fix the situation.
 
 ## License
 

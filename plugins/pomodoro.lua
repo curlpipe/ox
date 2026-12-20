@@ -1,5 +1,5 @@
 --[[
-Pomodoro Timer v0.1
+Pomodoro Timer v0.2
 
 A simple timer to help you space out your work with breaks
 This technique is also said to help increase memory retention during study
@@ -40,13 +40,21 @@ end
 -- Define a function to display the countdown in the status line
 function pomodoro_show()
     local minutes = pomodoro_left()
-    if minutes < 0 then
+    if pomodoro.current ~= "none" and minutes <= 0 then
         if pomodoro.current == "work" then
             pomodoro.current = "rest"
         elseif pomodoro.current == "rest" then
             pomodoro.current = "work"
         end
-        pomodoro.started = os.date("*t")
+        local cycle = (pomodoro.work_time + pomodoro.rest_time) * 60
+        if cycle <= 0 then return "Invalid timer duration" end
+        local elapsed = (-minutes) % cycle
+        local duration = pomodoro[pomodoro.current .. "_time"] * 60
+        if elapsed >= duration then
+            elapsed = elapsed - duration
+            pomodoro.current = pomodoro.current == "work" and "rest" or "work"
+        end
+        pomodoro.started = os.date("*t", os.time() - elapsed)
         return "Time is up!"
     elseif pomodoro.current == "none" then
         return "No Pomodoro Active"

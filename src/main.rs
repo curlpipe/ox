@@ -3,26 +3,27 @@
 mod cli;
 mod config;
 mod console_input;
+mod diagnose;
 mod editor;
 mod error;
 mod events;
+mod splits;
 #[cfg(not(target_os = "windows"))]
 mod pty;
 mod ui;
 
 use cli::CommandLineInterface;
 use config::{
-    get_listeners, key_to_string, run_key, run_key_before, Assistant, Config, PLUGIN_BOOTSTRAP,
+    get_listeners, key_to_string, run_key, Config, PLUGIN_BOOTSTRAP,
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
-use editor::{Editor, FileTypes};
+use editor::Editor;
 use error::{OxError, Result};
 use events::process_input;
 use kaolinite::event::Error as KError;
 use kaolinite::searching::Searcher;
 use kaolinite::utils::{file_or_dir, get_cwd};
-use kaolinite::Loc;
 use mlua::Error::{RuntimeError, SyntaxError};
 use mlua::{AnyUserData, Lua};
 use std::io::ErrorKind;
@@ -43,22 +44,33 @@ macro_rules! ged {
 /// Entry point - grabs command line arguments and runs the editor
 fn main() {
     // Interact with user to find out what they want to do
-    let cli = CommandLineInterface::new();
+    let cli = CommandLineInterface::new().unwrap_or_else(|err| {
+        eprintln!("ox: {err}");
+        std::process::exit(2);
+    });
 
     // Handle help and version options
     cli.basic_options();
-    let stdin = if cli.flags.config_assist && !cli.flags.stdin {
+    let stdin = if cli.flags.config_assist {
         None
     } else {
-        cli::get_stdin(cli.flags.stdin).unwrap_or_else(|err| panic!("Could not read stdin: {err}"))
+        cli::get_stdin().unwrap_or_else(|err| {
+            eprintln!("ox: Could not read stdin: {err}");
+            std::process::exit(1);
+        })
     };
 
     // Activate configuration assistant if applicable
     let mut user_config = Config::get_user_provided_config(&cli.config_path);
     let no_config = user_config.is_none();
     if (no_config && stdin.is_none()) || cli.flags.config_assist {
-        if let Err(err) = Assistant::run(no_config) {
-            panic!("{err:?}");
+        match config::assistant::run(&cli.config_path, user_config.as_deref()) {
+            Ok(config::assistant::Outcome::Exit) => return,
+            Ok(config::assistant::Outcome::StartEditor) => (),
+            Err(err) => {
+                eprintln!("Ox setup failed: {err}");
+                std::process::exit(1);
+            }
         }
         user_config = Config::get_user_provided_config(&cli.config_path);
     }
@@ -75,23 +87,10 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     // Create lua interpreter
     let lua = Lua::new();
 
-    // Create editor
-    let editor = match Editor::new(&lua) {
-        Ok(editor) => editor,
-        Err(error) => panic!("Editor failed to start: {error:?}"),
-    };
-
-    // Push editor into lua
-    let editor = lua.create_userdata(editor)?;
+    let editor = lua.create_userdata(Editor::new(&lua)?)?;
     lua.globals().set("editor", editor.clone())?;
-
     lua.load(PLUGIN_BOOTSTRAP).exec()?;
-    // Inject the networking library for plug-ins to use
-    handle_lua_error(
-        "",
-        lua.load(PLUGIN_NETWORKING).exec(),
-        &mut ged!(mut &editor).feedback,
-    );
+    handle_lua_error("", lua.load(PLUGIN_NETWORKING).exec(), &mut ged!(mut &editor).feedback);
 
     // Load config and initialise
     let result =
@@ -110,7 +109,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     );
 
     // Ensure focus is on the initial atom
-    let init_atom = ged!(&editor).files.empty_atoms(vec![]);
+    let init_atom = ged!(&editor).files.empty_atom();
     if let Some(init_atom) = init_atom {
         ged!(mut &editor).ptr = init_atom;
     }
@@ -119,58 +118,33 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     ged!(mut &editor).load_file_types(&lua);
     // Open files user has asked to open
     let cwd = get_cwd().unwrap_or(".".to_string());
-    for (c, file) in cli.to_open.iter().enumerate() {
+    let (folders, files): (Vec<_>, Vec<_>) = cli.to_open.iter()
+        .partition(|path| file_or_dir(path) == "directory");
+    if folders.len() > 1 {
+        fatal_error("Open one project folder at a time");
+    }
+    for file in files {
         // Reset cwd
         let _ = std::env::set_current_dir(&cwd);
         // Open the file
-        let result = ged!(mut &editor).open_or_new(file.to_string());
+        let result = ged!(mut &editor).open_or_new(file.clone());
         handle_file_opening(&editor, result, file);
-        // Set read only if applicable
-        if cli.flags.read_only {
-            ged!(mut &editor).get_doc(c).info.read_only = true;
-        }
-        // Set highlighter if applicable
-        if let Some(ref file_type) = cli.file_type {
-            let tab_width = config!(ged!(&editor).config, document).tab_width;
-            let file_type = config!(ged!(mut &editor).config, document)
-                .file_types
-                .get_name(file_type)
-                .unwrap_or_default();
-            let mut highlighter = file_type.get_highlighter(&ged!(&editor).config, tab_width);
-            highlighter.run(&ged!(mut &editor).get_doc(c).lines);
-            let mut editor = ged!(mut &editor);
-            let current_ptr = editor.ptr.clone();
-            let file = &mut editor.files.get_atom_mut(current_ptr).unwrap().0[c];
-            file.highlighter = highlighter;
-            file.file_type = Some(file_type);
-        }
         // Move the pointer to the file we just created
         ged!(mut &editor).next();
     }
-    // Reset the pointer back to the first document
-    let current_ptr = ged!(mut &editor).ptr.clone();
-    ged!(mut &editor).files.move_to(current_ptr, 0);
-
-    // Handle stdin if applicable
-    if let Some(stdin) = stdin {
+    let scratch = ged!(&editor).files.len() == 0 && stdin.is_none();
+    initialise_buffers(&mut ged!(mut &editor), cli, stdin)?;
+    if let Some(folder) = folders.first() {
+        let path = std::path::Path::new(&cwd).join(folder);
         let mut holder = ged!(mut &editor);
-        holder.blank()?;
-        let current_ptr = holder.ptr.clone();
-        let (tabs, current) = holder.files.get_atom_mut(current_ptr).unwrap();
-        *current = tabs.len() - 1;
-        let file = &mut tabs[*current];
-        let doc = &mut file.doc;
-        doc.edit_text(0..doc.file.len_chars(), &stdin, 0);
-        doc.load_to(doc.size.h);
-        file.highlighter.run(&doc.lines);
-        if cli.flags.read_only {
-            doc.info.read_only = true;
+        if scratch && let Some(doc) = holder.try_doc_mut() {
             doc.mark_saved();
         }
+        holder.open_project(&path.to_string_lossy())?;
+        drop(holder);
+        let result = config::project_opened(&lua);
+        handle_lua_error("project_open", result, &mut ged!(mut &editor).feedback);
     }
-
-    // Create a blank document if none are opened
-    ged!(mut &editor).new_if_empty()?;
 
     // Add in the plugin manager
     handle_lua_error(
@@ -187,7 +161,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     }
 
     // Run any plugin cleanup operations
-    let result = lua.load(run_key("exit")).exec();
+    let result = run_key(&lua, "exit", false).map(|_| ());
     handle_lua_error("exit", result, &mut ged!(mut &editor).feedback);
 
     ged!(mut &editor).terminal.end()?;
@@ -204,8 +178,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Handle plug-in before key press mappings
     if let CEvent::Key(key) = event {
         let key_str = key_to_string(key.modifiers, key.code);
-        let code = run_key_before(&key_str);
-        let result = lua.load(&code).exec();
+        let result = run_key(lua, &key_str, true).map(|_| ());
         handle_lua_error(&key_str, result, &mut ged!(mut &editor).feedback);
     }
 
@@ -252,9 +225,16 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Handle plug-in after key press mappings (if no errors occured)
     if let CEvent::Key(key) = event {
         let key_str = key_to_string(key.modifiers, key.code);
-        let code = run_key(&key_str);
-        let result = lua.load(&code).exec();
-        handle_lua_error(&key_str, result, &mut ged!(mut &editor).feedback);
+        match run_key(lua, &key_str, false) {
+            Ok(false) if matches!(key.code, crossterm::event::KeyCode::F(_))
+                || key_str.starts_with("ctrl_") || key_str.starts_with("alt_")
+                || key_str.starts_with("meta_") || key_str.starts_with("super_") => {
+                let name = key_str.replace(' ', "space");
+                ged!(mut &editor).feedback = Feedback::Warning(format!("The key {name} is not bound"));
+            }
+            Err(err) => handle_lua_error(&key_str, Err(err), &mut ged!(mut &editor).feedback),
+            _ => (),
+        }
     }
 
     Ok(())
@@ -265,6 +245,10 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
     match error {
         // All good
         Ok(()) => (),
+        // Native Lua methods wrap the actionable error in a callback traceback.
+        Err(mlua::Error::CallbackError { cause, .. }) => {
+            handle_lua_error(key_str, Err((*cause).clone()), feedback);
+        }
         // Handle a runtime error
         Err(RuntimeError(msg)) => {
             let msg = msg.split('\n').collect::<Vec<&str>>();
@@ -294,19 +278,7 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
             } else {
                 (*description).to_string()
             };
-            if msg.ends_with("key not bound") {
-                // Key was not bound, issue a warning would be helpful
-                let key_str = key_str.replace(' ', "space");
-                if key_str.contains('_') && key_str != "_" && !key_str.starts_with("shift") {
-                    *feedback = Feedback::Warning(format!("The key {key_str} is not bound"));
-                }
-            } else if msg.ends_with("command not found") {
-                // Command was not found, issue an error
-                *feedback = Feedback::Error(format!("The command '{key_str}' is not defined"));
-            } else {
-                // Some other runtime error
-                *feedback = Feedback::Error(msg.to_string());
-            }
+            *feedback = Feedback::Error(msg.to_string());
         }
         // Handle a syntax error
         Err(SyntaxError { message, .. }) => {
@@ -329,10 +301,6 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
 
 /// Handle opening files
 fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
-    // Block any directories from being opened (we'll wait until file tree is implemented)
-    if file_or_dir(name) == "directory" {
-        fatal_error(&format!("'{name}' is not a file"));
-    }
     match result {
         Ok(()) => (),
         Err(OxError::AlreadyOpen { .. }) => {
@@ -358,6 +326,58 @@ fn handle_file_opening(editor: &AnyUserData, result: Result<()>, name: &str) {
         },
         result => fatal_error(&format!("Error opening file '{name}': {result:?}")),
     }
+}
+
+/// Apply startup options to actual tabs, since duplicate paths share a tab.
+fn initialise_buffers(
+    editor: &mut Editor,
+    cli: &CommandLineInterface,
+    stdin: Option<String>,
+) -> Result<()> {
+    let kind = cli.file_type.as_ref().map(|name| {
+        config!(editor.config, document)
+            .file_types
+            .get_name(name)
+            .unwrap_or_else(|| {
+                eprintln!("ox: Invalid file type: {name}");
+                std::process::exit(2);
+            })
+    });
+    if let Some(text) = stdin {
+        editor.new_document()?;
+        if let Some(file) = editor.files.get_mut(&editor.ptr) {
+            let doc = &mut file.doc;
+            doc.edit_text(0..doc.file.len_chars(), &text, 0);
+            doc.load_to(doc.size.h);
+            if kind.is_none() {
+                file.highlighter.run(&doc.lines);
+            }
+            if cli.flags.read_only {
+                doc.mark_saved();
+            }
+        }
+    } else {
+        editor.files.move_to(editor.ptr.clone(), 0);
+    }
+    let read_only = cli.flags.read_only && editor.files.len() != 0;
+    editor.new_if_empty()?;
+    if let Some((tabs, _)) = editor.files.get_atom_mut(&editor.ptr) {
+        let tab_width = config!(editor.config, document).tab_width;
+        for file in tabs {
+            if read_only {
+                file.doc.info.read_only = true;
+                // A missing path opened with -r cannot be created by Save All.
+                file.doc.event_mgmt.force_not_with_disk = false;
+            }
+            if let Some(kind) = &kind {
+                file.highlighter = kind.get_highlighter(&editor.config, tab_width);
+                file.highlighter.run(&file.doc.lines);
+                file.file_type = Some(kind.clone());
+                file.explicit_type = true;
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Run a command in the editor
@@ -398,7 +418,10 @@ fn run_editor_command(editor: &AnyUserData, cmd: &str, lua: &Lua) {
         let result = (|| {
             let commands = lua.globals().get::<mlua::Table>("commands")?;
             let command = commands.get::<Option<mlua::Function>>(subcmd.as_str())?;
-            let command = command.ok_or_else(|| RuntimeError("command not found".into()))?;
+            let Some(command) = command else {
+                ged!(mut &editor).feedback = Feedback::Error(format!("The command '{subcmd}' is not defined"));
+                return Ok(());
+            };
             command.call(lua.create_sequence_from(arguments.iter().map(String::as_str))?)
         })();
         handle_lua_error(subcmd, result, &mut ged!(mut &editor).feedback);

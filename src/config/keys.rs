@@ -1,69 +1,36 @@
-use crate::error::OxError;
 /// For dealing with keys in the configuration file
 use crossterm::event::{KeyCode as KCode, KeyModifiers as KMod, MediaKeyCode, ModifierKeyCode};
 use mlua::prelude::*;
 
-/// This contains the code for running code after a key binding is pressed
-pub fn run_key(mut key: &str) -> String {
-    if key == "\"" {
-        key = "\\\"";
+/// Run wildcard listeners once, then the specific binding if present.
+pub fn run_key(lua: &Lua, key: &str, before: bool) -> LuaResult<bool> {
+    let key = if key == "*" { "asterisk" } else { key };
+    for listener in get_listeners(if before { "before:*" } else { "*" }, lua)? {
+        listener.call::<()>(())?;
     }
-    format!(
-        "
-        globalevent = (global_event_mapping[\"*\"] or {{}})
-        for _, f in ipairs(globalevent) do
-            f()
-        end
-        key = (global_event_mapping[\"{key}\"] or error(\"key not bound\"))
-        for _, f in ipairs(key) do
-            f()
-        end
-        "
-    )
-}
-
-/// This contains the code for running code before a key binding is fully processed
-pub fn run_key_before(mut key: &str) -> String {
-    if key == "\"" {
-        key = "\\\"";
+    let name = if before { format!("before:{key}") } else { key.to_owned() };
+    let listeners = get_listeners(&name, lua)?;
+    for listener in &listeners {
+        listener.call::<()>(())?;
     }
-    format!(
-        "
-        globalevent = (global_event_mapping[\"before:*\"] or {{}})
-        for _, f in ipairs(globalevent) do
-            f()
-        end
-        key = (global_event_mapping[\"before:{key}\"] or {{}})
-        for _, f in ipairs(key) do
-            f()
-        end
-        "
-    )
+    Ok(!listeners.is_empty())
 }
 
 /// This contains code for getting event listeners
-pub fn get_listeners(name: &str, lua: &Lua) -> Result<Vec<LuaFunction>, OxError> {
-    let mut result = vec![];
-    let listeners: LuaTable = lua
-        .load(format!("(global_event_mapping[\"{name}\"] or {{}})"))
-        .eval()?;
-    for listener in listeners.pairs::<usize, LuaFunction>() {
-        let (_, lua_func) = listener?;
-        result.push(lua_func);
+pub fn get_listeners(name: &str, lua: &Lua) -> LuaResult<Vec<LuaFunction>> {
+    let mapping: LuaTable = lua.globals().get("global_event_mapping")?;
+    match mapping.get::<Option<LuaTable>>(name)? {
+        Some(listeners) => listeners.sequence_values().collect(),
+        None => Ok(Vec::new()),
     }
-    Ok(result)
 }
 
-/// Normalises key presses (across windows and unix based systems)
-pub fn key_normalise(code: &mut String) {
-    let punctuation: Vec<char> = "!\"£$%^&*(){}:@~<>?~|¬".chars().collect();
-    for c in punctuation {
-        if c == '"' {
-            *code = code.replace("shift_\\\"", &c.to_string());
-        } else {
-            *code = code.replace(&format!("shift_{c}"), &c.to_string());
-        }
+/// A directory opened from the CLI or the file prompt is a plugin event.
+pub fn project_opened(lua: &Lua) -> LuaResult<()> {
+    for listener in get_listeners("project_open", lua)? {
+        listener.call::<()>(())?;
     }
+    Ok(())
 }
 
 /// Converts a key taken from a crossterm event into string format
@@ -76,12 +43,23 @@ pub fn key_to_string(modifiers: KMod, key: KCode) -> String {
     if modifiers.contains(KMod::ALT) {
         result += "alt_";
     }
-    if modifiers.contains(KMod::SHIFT) || key == KCode::BackTab {
+    if modifiers.contains(KMod::META)
+        && !matches!(key, KCode::Modifier(ModifierKeyCode::LeftMeta | ModifierKeyCode::RightMeta))
+    {
+        result += "meta_";
+    }
+    if modifiers.contains(KMod::SUPER)
+        && !matches!(key, KCode::Modifier(ModifierKeyCode::LeftSuper | ModifierKeyCode::RightSuper))
+    {
+        result += "super_";
+    }
+    // A translated punctuation character already encodes the shifted symbol.
+    let symbol = matches!(key, KCode::Char(c) if !c.is_alphanumeric() && !c.is_whitespace() && !c.is_control());
+    if (modifiers.contains(KMod::SHIFT) && !symbol) || key == KCode::BackTab {
         result += "shift_";
     }
     result += &match key {
-        KCode::Char('\\') => "\\\\".to_string(),
-        KCode::Char('"') => "\\\"".to_string(),
+        KCode::Char(' ') if modifiers.intersects(KMod::META | KMod::SUPER) => "space".to_string(),
         KCode::Backspace => "backspace".to_string(),
         KCode::Enter => "enter".to_string(),
         KCode::Left => "left".to_string(),
@@ -147,7 +125,5 @@ pub fn key_to_string(modifiers: KMod, key: KCode) -> String {
         }
         .to_string(),
     };
-    // Ensure consistent key codes across platforms
-    key_normalise(&mut result);
     result
 }

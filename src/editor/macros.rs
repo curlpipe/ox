@@ -12,10 +12,9 @@ pub struct DocumentMouse {
 
 impl DocumentMouse {
     pub fn capture(doc: &Document) -> Self {
-        let anchor = doc.cursor.selection_end;
         Self {
             caret: doc.char_loc(),
-            anchor: Loc::at(doc.character_idx(&anchor), anchor.y),
+            anchor: doc.selection_anchor(),
             secondary_cursors: doc.secondary_cursors.clone(),
         }
     }
@@ -37,6 +36,7 @@ impl DocumentMouse {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct MacroMan {
     pub sequence: Vec<EditorInput>,
+    pub pending: std::collections::VecDeque<CEvent>,
     pub recording: bool,
     pub playing: bool,
     pub ptr: usize,

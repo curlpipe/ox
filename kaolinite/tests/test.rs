@@ -314,6 +314,39 @@ fn errors() {
 }
 
 #[test]
+fn disk_conflict_with_matching_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("original.txt");
+    std::fs::write(&path, b"abc\n").unwrap();
+    let stamp = path.metadata().unwrap().modified().unwrap();
+    let mut doc = Document::open(Size::is(80, 24), path.to_str().unwrap()).unwrap();
+    doc.file.insert(0, "X");
+    std::fs::write(&path, b"EXT\n").unwrap();
+    std::fs::File::options().write(true).open(&path).unwrap().set_modified(stamp).unwrap();
+    assert!(matches!(doc.save(), Err(Error::ChangedOnDisk)));
+    assert_eq!(std::fs::read(&path).unwrap(), b"EXT\n");
+    assert!(!doc.is_saved());
+}
+
+#[test]
+fn disk_loss_and_copy_switch() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("source");
+    let dest = dir.path().join("copy");
+    std::fs::write(&source, b"abc\xff").unwrap();
+    let mut doc = Document::open(Size::is(80, 24), source.to_str().unwrap()).unwrap();
+    assert!(doc.info.lossy);
+    assert!(matches!(doc.save(), Err(Error::Lossy)));
+    doc.info.read_only = true;
+    let copy = doc.save_copy(dest.to_str().unwrap()).unwrap();
+    std::fs::write(&dest, b"external").unwrap();
+    assert!(matches!(doc.adopt_copy(copy), Err(Error::ChangedOnDisk)));
+    assert!(doc.info.read_only && doc.info.lossy);
+    assert_eq!(std::fs::read(source).unwrap(), b"abc\xff");
+    assert_eq!(std::fs::read(dest).unwrap(), b"external");
+}
+
+#[test]
 fn document_disks() {
     // Standard test
     let mut doc = Document::open(Size::is(100, 10), "tests/data/saving.txt").unwrap();
@@ -442,6 +475,23 @@ fn document_deletion() {
     doc.move_to(&Loc { x: 8, y: 1 });
     doc.delete_word();
     assert_eq!(doc.line(1).unwrap(), st!(" this"));
+}
+
+#[test]
+fn undo_branch_does_not_restore_an_abandoned_selection() {
+    let mut doc = Document::new(Size::is(80, 24));
+    doc.edit_text(0..1, "abc\ndef\n", 0);
+    doc.select_to(&Loc::at(2, 0));
+    doc.commit();
+    doc.edit_text(0..2, "X", 1);
+    doc.move_to(&Loc::at(2, 1));
+    doc.undo().unwrap();
+    assert_eq!(doc.selection_text(), "ab");
+    doc.move_to(&Loc::at(2, 1));
+    doc.edit_text(6..6, "Y", 7);
+    doc.undo().unwrap();
+    assert_eq!(doc.char_loc(), Loc::at(2, 1));
+    assert!(doc.is_selection_empty());
 }
 
 #[test]
@@ -679,7 +729,8 @@ fn document_moving() {
     doc.exe(Event::InsertLine(11, st!("----test hello there----")));
     doc.move_to(&Loc { x: 7, y: 11 });
     doc.move_next_word();
-    assert_eq!(doc.loc(), Loc { x: 14, y: 11 });
+    assert_eq!(doc.loc(), Loc { x: 8, y: 11 });
+    assert_eq!(doc.prev_word_index(Loc::at(7, 11)), 4);
     doc.move_to(&Loc { x: 0, y: 11 });
     assert_eq!(doc.prev_word_close(Loc { x: 0, y: 11 }), 0);
     assert_eq!(doc.prev_word_close(Loc { x: 2, y: 11 }), 0);
@@ -887,6 +938,23 @@ fn document_splitting_splicing() {
     assert_eq!(doc.len_lines(), 5);
     assert_eq!(doc.dbl_map.get(4), Some(&vec![(5, 5), (12, 11)]));
     assert_eq!(doc.dbl_map.get(5), None);
+}
+
+#[test]
+fn regex_search_preserves_context_and_skips_virtual_rows() {
+    let mut doc = Document::new(Size::is(80, 10));
+    doc.edit_text(0..1, "abc\naaa\n", 1);
+    assert_eq!(doc.next_match("^b", 0), None);
+    assert_eq!(doc.prev_match("a$"), None);
+    assert_eq!(doc.next_match(r"\bb", 0), None);
+    assert_eq!(doc.next_match(r"\Bb", 0).unwrap().loc, Loc::at(1, 0));
+    assert_eq!(doc.next_match("^$", 0), None);
+    doc.move_to(&Loc::at(0, 1));
+    assert_eq!(doc.prev_match("^").unwrap().loc, Loc::at(0, 0));
+    doc.move_to(&Loc::at(1, 1));
+    assert_eq!(doc.prev_match("aa").unwrap().loc, Loc::at(0, 1));
+    doc.replace_all("(a)(b)?", "${2}X");
+    assert_eq!(doc.file.to_string(), "bXc\nXXX\n");
 }
 
 #[test]

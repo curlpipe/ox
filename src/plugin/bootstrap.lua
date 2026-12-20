@@ -8,28 +8,9 @@ else
     plugin_path = home .. "/.config/ox"
 end
 
-function file_exists(file_path)
-    local file = io.open(file_path, "r")
-    if file then
-        file:close()
-        return true
-    else
-        return false
-    end
-end
-
-function dir_exists(dir_path)
-    -- Check if the directory exists using the appropriate command
-    local is_windows = package.config:sub(1, 1) == '\\'  -- Check if Windows
-    local command
-    if is_windows then
-        command = "if exist \"" .. dir_path .. "\" (exit 0) else (exit 1)"
-    else
-        command = "if [ -d \"" .. dir_path .. "\" ]; then exit 0; else exit 1; fi"
-    end
-    -- Execute the command
-    return shell:run(command) == 0
-end
+-- Legacy globals for plugins written before the editor file methods.
+function file_exists(path) return editor:file_exists(path) end
+function dir_exists(path) return editor:is_directory(path) end
 
 plugins = {}
 builtins = {}
@@ -57,19 +38,16 @@ function load_plugin(base)
     path_cross = base
     path_unix = home .. "/.config/ox/" .. base
     path_win = home .. "\\ox\\" .. base
-    if file_exists(path_cross) then
+    if editor:file_exists(path_cross) then
         path = path_cross
-    elseif file_exists(path_unix) then
+    elseif editor:file_exists(path_unix) then
         path = path_unix
-    elseif file_exists(path_win) then
+    elseif editor:file_exists(path_win) then
         path = path_win
     else
         path = nil
         -- Prevent warning if plug-in is built-in
-        local is_autoindent = base:match("autoindent.lua$") ~= nil
-        local is_pairs = base:match("pairs.lua$") ~= nil
-        local is_quickcomment = base:match("quickcomment.lua$") ~= nil
-        if not is_pairs and not is_autoindent and not is_quickcomment then
+        if not is_builtin_plugin(base) then
             -- Issue warning if plug-in is not builtin
             print("[WARNING] Failed to load plugin " .. base)
             plugin_issues = true
@@ -628,7 +606,7 @@ file_types = {
         icon = " ",
         files = {},
         extensions = {"js", "mjs", "cjs"},
-        modelines = {"#!\\s*/usr/bin/(env )?node"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?node(?:\\s+.*)?"},
         color = "yellow",
     },
     ["Julia"] = {
@@ -670,7 +648,7 @@ file_types = {
         icon = " ",
         files = {".oxrc"},
         extensions = {"lua"},
-        modelines = {"#!\\s*/usr/bin/(env )?lua"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?lua(?:\\d+(?:\\.\\d+)?)?(?:\\s+.*)?"},
         color = "darkblue",
     },
     ["LiveScript"] = {
@@ -844,8 +822,8 @@ file_types = {
     ["Python"] = {
         icon = " ",
         files = {},
-        extensions = {"py", "pyw"},
-        modelines = {"#!\\s*/usr/bin/(env )?python3?"},
+        extensions = {"py", "pyw", "pyi"},
+        modelines = {"#!\\s*/usr/bin/(?:env\\s+(?:-S\\s+)?)?python(?:[23](?:\\.\\d+)?)?(?:\\s+.*)?"},
         color = "lightblue",
     },
     ["Cython"] = {
@@ -910,7 +888,7 @@ file_types = {
         extensions = {"sh", "bash", "bash_profile", "bashrc"},
         modelines = {
             "#!\\s*/(?:usr/)?bin/(?:sh|bash)(?:\\s+.*)?",
-            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?bash(?:\\s+.*)?",
+            "#!\\s*/usr/bin/env\\s+(?:-S\\s+)?(?:sh|bash)(?:\\s+.*)?",
         },
         color = "grey",
     },

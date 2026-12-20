@@ -1,4 +1,28 @@
 -- Configure Events --
+local function move_lines(delta)
+    local cursor, anchor = editor.cursor, editor.selection
+    if not cursor or not anchor then return end
+    local first, last = math.min(cursor.y, anchor.y), math.max(cursor.y, anchor.y)
+    if first + delta < 1 or last + delta > editor.document_length then return end
+
+    editor:commit()
+    local move = delta < 0 and editor.move_line_up or editor.move_line_down
+    if first == last and cursor.x == anchor.x then
+        move(editor)
+        if autoindent then autoindent:fix_indent() end
+        return
+    end
+    -- Move the leading edge first, then restore the original selection direction.
+    if delta > 0 then first, last = last, first end
+    for line = first, last, -delta do
+        editor:move_to(cursor.x, line)
+        move(editor)
+    end
+    editor:move_to(anchor.x, anchor.y + delta)
+    editor:select_to(cursor.x, cursor.y + delta)
+    editor:cursor_snap()
+end
+
 event_mapping = {
     -- Cursor movement
     ["up"] = function() 
@@ -41,8 +65,12 @@ event_mapping = {
         editor:cursor_to_viewport()
     end,
     ["ctrl_g"] = function()
-        local line = editor:prompt("Go to line")
-        editor:move_to(0, tonumber(line))
+        local input = editor:prompt("Go to line", true)
+        if not input then return end
+        local line = math.tointeger(tonumber(input))
+        if not line or line < 0 then return editor:display_error("Invalid line number") end
+        editor:clear_cursors()
+        editor:move_to(0, line)
     end,
     -- Selection
     ["shift_up"] = function()
@@ -58,6 +86,7 @@ event_mapping = {
         editor:select_right()
     end,
     ["esc"] = function()
+        editor:clear_cursors()
         editor:cancel_selection()
     end,
     ["shift_home"] = function()
@@ -141,6 +170,9 @@ event_mapping = {
     ["ctrl_f"] = function()
         editor:search()
     end,
+    ["ctrl_shift_f"] = function()
+        editor:project_search()
+    end,
     ["ctrl_r"] = function()
         editor:replace()
     end,
@@ -194,81 +226,15 @@ event_mapping = {
         help_message.enabled = not help_message.enabled
     end,
     ["ctrl_d"] = function()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local no_select = select.x == cursor.x and select.y == cursor.y
-        if no_select then
-            editor:remove_line()
-        else
-            -- delete a group of lines
-            if cursor.y > select.y then
-                editor:move_to(cursor.x, select.y)
-                for line = select.y, cursor.y do
-                    editor:remove_line()
-                end
-            else
-                editor:move_to(cursor.x, cursor.y)
-                for line = cursor.y, select.y do
-                    editor:remove_line()
-                end
-            end
-        end
+        editor:commit()
+        editor:remove_line(true)
+        editor:commit()
     end,
     ["ctrl_k"] = function()
         editor:open_command_line()
     end,
-    ["alt_up"] = function()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local single = select.x == cursor.x and select.y == cursor.y
-        editor:commit()
-        if single then
-            -- move single line
-            editor:move_line_up()
-            if autoindent then autoindent:fix_indent() end
-        else
-            -- move an entire selection
-            if cursor.y > select.y then
-                for line = select.y, cursor.y do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_up()
-                end
-            else
-                for line = cursor.y, select.y do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_up()
-                end
-            end
-            editor:move_to(cursor.x, cursor.y - 1)
-            editor:select_to(select.x, select.y - 1)
-        end
-    end,
-    ["alt_down"] = function()
-        local cursor = editor.cursor
-        local select = editor.selection
-        local single = select.x == cursor.x and select.y == cursor.y
-        editor:commit()
-        if single then
-            -- move single line
-            editor:move_line_down()
-            if autoindent then autoindent:fix_indent() end
-        else
-            -- move an entire selection
-            if cursor.y > select.y then
-                for line = cursor.y, select.y, -1 do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_down()
-                end
-            else
-                for line = select.y, cursor.y, -1 do
-                    editor:move_to(cursor.x, line)
-                    editor:move_line_down()
-                end
-            end
-            editor:move_to(cursor.x, cursor.y + 1)
-            editor:select_to(select.x, select.y + 1)
-        end
-    end,
+    ["alt_up"] = function() move_lines(-1) end,
+    ["alt_down"] = function() move_lines(1) end,
     ["ctrl_w"] = function()
         editor:remove_word()
     end,
@@ -296,14 +262,13 @@ event_mapping = {
     ["ctrl_alt_up"] = function()
         editor:focus_split_up()
     end,
-    -- File Tree
-    ["ctrl_space"] = function()
-        editor:toggle_file_tree()
-    end,
 }
 
 -- Define user-defined commands
 commands = {
+    ["project_search"] = function()
+        editor:project_search()
+    end,
     ["test"] = function(arguments)
         -- Iterate through each argument and string separate them with commas
         result = ""
@@ -372,14 +337,14 @@ commands = {
             else
                 result = editor:open_split_down(file)
             end
-        elseif arguments[1] == "grow" then
-            result = true
-            local amount = tonumber(arguments[3]) or 0.15
-            editor:grow_split(amount, arguments[2])
-        elseif arguments[1] == "shrink" then
-            result = true
-            local amount = tonumber(arguments[3]) or 0.15
-            editor:shrink_split(amount, arguments[2])
+        elseif direction == "grow" or direction == "shrink" then
+            local amount = tonumber(arguments[3] or "0.15")
+            if not amount or amount <= 0 then
+                return editor:display_error("Split size must be a positive number")
+            end
+            if direction == "grow" then editor:grow_split(amount, file)
+            else editor:shrink_split(amount, file) end
+            return
         elseif arguments[1] == "focus" then
             result = true
             if arguments[2] == "up" then
@@ -397,15 +362,18 @@ commands = {
             result = true
             editor:display_error(tostring(arguments[1]) .. " is not a valid split command")
         end
-        if not result then
-            editor:display_error("Failed to open file, please check your path")
+        if not result and (file == "terminal" or file == "term") then
+            editor:display_error("Failed to open terminal")
         end
     end,
     ["macro"] = function(arguments)
         if arguments[1] == "record" then
-            editor:macro_record_start()
-            local stop_key = shell.is_windows and "F8" or "Ctrl+Esc"
-            editor:display_info("Recording macro, press " .. stop_key .. " to stop")
+            if not editor:macro_record_start() then return end
+            local stop = shell.is_windows and "Ctrl+K, type 'macro stop' and press Enter" or "Ctrl+Esc"
+            editor:display_info("Recording macro. To stop, press " .. stop)
+        elseif arguments[1] == "stop" then
+            editor:macro_record_stop()
+            editor:display_info("Macro recorded")
         elseif arguments[1] == "play" then
             local reps
             if arguments[2] == nil then
@@ -458,22 +426,6 @@ colors.error_bg = {41, 41, 61}
 colors.selection_fg = {255, 255, 255}
 colors.selection_bg = {59, 59, 130}
 
-colors.file_tree_bg = {41, 41, 61}
-colors.file_tree_fg = {255, 255, 255}
-colors.file_tree_selection_fg = {255, 255, 255}
-colors.file_tree_selection_bg = {59, 59, 130}
-
-colors.file_tree_red = {240, 104, 89}
-colors.file_tree_orange = {240, 142, 89}
-colors.file_tree_yellow = {240, 237, 89}
-colors.file_tree_green = {89, 240, 169}
-colors.file_tree_lightblue = {89, 225, 240}
-colors.file_tree_darkblue = {89, 149, 240}
-colors.file_tree_purple = {139, 89, 240}
-colors.file_tree_pink = {215, 89, 240}
-colors.file_tree_brown = {158, 94, 94}
-colors.file_tree_grey = {150, 144, 201}
-
 -- Configure Line Numbers --
 line_numbers.enabled = true
 line_numbers.padding_left = 1
@@ -485,12 +437,6 @@ terminal.scroll_amount = 4
 
 -- Configure Terminal Behaviour --
 terminal.shell = "bash"
-
--- Configure File Tree --
-file_tree.width = 30
-file_tree.move_focus_to_file = true
-file_tree.icons = false
-file_tree.language_icons = true
 
 -- Configure Tab Line --
 tab_line.enabled = true
@@ -584,3 +530,8 @@ syntax:set("deletion", {255, 100, 100}) -- Lists in various markup languages e.g
 load_plugin("pairs.lua")
 load_plugin("autoindent.lua")
 load_plugin("quickcomment.lua")
+load_plugin("file_tree.lua")
+file_tree = {
+    theme = {},
+    keys = {},
+}

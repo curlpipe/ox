@@ -1,7 +1,11 @@
 use crate::{ged, handle_lua_error, CEvent, Editor, Feedback, KeyEvent, KeyEventKind, Result};
 use crate::editor::{allowed_by_multi_cursor, handle_multiple_cursors, DocumentMouse};
 use crate::{handle_event, run_editor_command};
-use crossterm::event::{KeyCode, KeyModifiers, poll, read};
+use crossterm::event::{KeyCode, KeyModifiers};
+#[cfg(not(windows))]
+use crossterm::event::{poll, read};
+#[cfg(windows)]
+use crate::console_input::{poll, read};
 use mlua::{AnyUserData, Lua};
 use std::time::Duration;
 
@@ -12,6 +16,7 @@ pub enum EditorInput {
 }
 
 pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
+    crate::splits::notify_resize(editor);
     // Render if necessary
     {
         let mut editor = ged!(mut &editor);
@@ -34,6 +39,20 @@ pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
         }
     };
 
+    if !crate::splits::route(editor, &event) {
+        process_document_event(editor, &event, lua)?;
+    }
+    // Both document and widget callbacks can queue editor commands.
+    let command = ged!(editor).command.clone();
+    if let Some(command) = command {
+        run_editor_command(editor, &command, lua);
+        ged!(mut editor).command = None;
+    }
+    ged!(mut editor).macro_man.event_start = None;
+    Ok(())
+}
+
+fn process_document_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Update macro state
     {
         let mut editor = ged!(mut &editor);
@@ -43,31 +62,29 @@ pub fn process_input(editor: &AnyUserData, lua: &Lua) -> Result<()> {
         macros.register(event.clone());
     }
     // Handle the event
-    handle_event(editor, &event, lua)?;
+    handle_event(editor, event, lua)?;
 
+    // A selection belongs to one caret. Never mix replacement with extra insertions.
+    if let Some(doc) = ged!(mut &editor).try_doc_mut()
+        && !doc.is_selection_empty()
+    {
+        doc.clear_cursors();
+    }
     // Deal with multiple cursors if present
-    if allowed_by_multi_cursor(&event)
+    if allowed_by_multi_cursor(event)
         && ged!(&editor).active
         && ged!(&editor)
             .try_doc()
             .is_some_and(|doc| !doc.secondary_cursors.is_empty())
     {
-        handle_multiple_cursors(editor, &event, lua)?;
+        handle_multiple_cursors(editor, event, lua)?;
+    } else {
+        ged!(mut &editor).cursor_columns.clear();
     }
 
     // Update syntax highlighter
     ged!(mut &editor).update_highlighter();
 
-    // Check if there is a command to run
-    let command = ged!(&editor).command.clone();
-    if let Some(command) = command {
-        run_editor_command(editor, &command, lua);
-    }
-
-    // Reset macro state
-    let mut editor = ged!(mut &editor);
-    editor.command = None;
-    editor.macro_man.event_start = None;
     Ok(())
 }
 
@@ -99,7 +116,7 @@ pub fn hold_event(editor: &AnyUserData) -> (bool, bool) {
 fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<EditorInput> {
     loop {
         // While waiting for an event to come along, service the task manager
-        if !mm_active(editor) {
+        if !mm_active(editor) && ged!(editor).macro_man.pending.is_empty() {
             while let (true, was_term) = hold_event(editor) {
                 let exec = ged!(mut &editor)
                     .config
@@ -147,36 +164,51 @@ fn wait_for_event(editor: &AnyUserData, lua: &Lua) -> Result<EditorInput> {
 /// Wait for event, but without the task manager (and it hogs editor)
 pub fn wait_for_event_hog(editor: &mut Editor) -> CEvent {
     loop {
-        // Attempt to get an event
-        let Some(EditorInput::Terminal(event)) = get_event(editor) else {
-            // No event available, back to the beginning
-            continue;
-        };
-
-        // Block certain events from passing through
-        if !matches!(
-            event,
-            CEvent::Key(KeyEvent {
-                kind: KeyEventKind::Release,
-                ..
-            })
-        ) {
-            return event;
+        match get_event(editor) {
+            Some(EditorInput::Terminal(CEvent::Key(KeyEvent { kind: KeyEventKind::Release, .. }))) => (),
+            Some(EditorInput::Terminal(event)) => return event,
+            _ => (),
         }
+    }
+}
+
+fn stop_playback(editor: &mut Editor) {
+    editor.macro_man.playing = false;
+    editor.macro_man.reps = 0;
+    editor.needs_rerender = true;
+    if let Some(doc) = editor.try_doc_mut() {
+        doc.commit();
     }
 }
 
 // Find out where to source an event from and source it
 fn get_event(editor: &mut Editor) -> Option<EditorInput> {
+    if editor.macro_man.playing && editor.macro_man.reps == 0 {
+        stop_playback(editor);
+    }
+    // Escape interrupts playback. Preserve other live input in arrival order.
+    if editor.macro_man.playing && poll(Duration::ZERO).unwrap_or(false)
+        && let Ok(event) = read()
+    {
+        if matches!(event, CEvent::Key(KeyEvent {
+            code: KeyCode::Esc, kind: KeyEventKind::Press, ..
+        })) {
+            stop_playback(editor);
+            return Some(EditorInput::Terminal(event));
+        }
+        editor.macro_man.pending.push_back(event);
+    }
     if editor.macro_man.playing && editor.macro_man.ptr == 0 {
         editor.last_click = None;
     }
-    if let Some(ev) = editor.macro_man.next() {
-        // Take from macro man
+    if let Some(mut ev) = editor.macro_man.next() {
+        // Resolve the replay payload before dispatching either paste hook.
+        if let EditorInput::Terminal(CEvent::Paste(text)) = &mut ev {
+            text.clone_from(&editor.terminal.last_copy);
+        }
         Some(ev)
-    } else if let Ok(true) = poll(Duration::from_millis(50)) {
-        // Take standard crossterm event
-        let mut event = read().ok()?;
+    } else if !editor.macro_man.pending.is_empty() || poll(Duration::from_millis(50)).ok()? {
+        let mut event = editor.macro_man.pending.pop_front().or_else(|| read().ok())?;
         if cfg!(windows) {
             if let CEvent::Key(key) = &mut event {
                 let alt_gr = KeyModifiers::CONTROL | KeyModifiers::ALT;

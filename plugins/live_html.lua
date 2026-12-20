@@ -1,5 +1,5 @@
 --[[
-Live HTML v0.3
+Live HTML v0.4
 
 As you develop a website, you can view it in your browser without needing to refresh with every change
 ]]--
@@ -24,7 +24,7 @@ function live_html:start()
         return editor:display_error("Live HTML: save the current file before starting")
     end
     local script = plugin_path .. "/livehtml.py"
-    if not file_exists(script) then
+    if not editor:file_exists(script) then
         return editor:display_error("Live HTML: helper script is unavailable")
     end
     local python = python_interop:executable()
@@ -258,10 +258,7 @@ if __name__ == "__main__":
 ]]
 
 -- Write the livehtml script if not already there
-if not shell.is_windows and not file_exists(plugin_path .. "/livehtml.py") then
-    local file = io.open(plugin_path .. "/livehtml.py", "w")
-    if file then
-        file:write(live_html_start)
-        file:close()
-    end
+local script = plugin_path .. path_sep .. "livehtml.py"
+if not shell.is_windows and not editor:file_exists(script) then
+    editor:write_file(script, live_html_start)
 end

@@ -54,6 +54,7 @@ impl Editor {
 
         // Work out if selection replacement is needed and handle new row creation in an empty document
         let replace_selection = !doc.is_selection_empty() && !doc.info.read_only;
+        let creating_row = !replace_selection && doc.loc().y == doc.len_lines();
         if !replace_selection {
             self.new_row()?;
         }
@@ -80,7 +81,13 @@ impl Editor {
 
         // Perform the insertion event
         let loc = self.try_doc().unwrap().char_loc();
-        self.exe(Event::Insert(loc, text))?;
+        let insert = Event::Insert(loc, text);
+        if creating_row {
+            // The automatic row and its first character are one edit.
+            self.try_doc_mut().unwrap().exe(insert)?;
+        } else {
+            self.exe(insert)?;
+        }
         if let Some(file) = self.files.get_mut(self.ptr.clone()) {
             if !file.doc.info.read_only {
                 file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
@@ -142,11 +149,14 @@ impl Editor {
                     doc.commit();
                 }
                 doc.remove_selection();
+                if !playing {
+                    doc.commit();
+                }
                 self.reload_highlight();
                 return Ok(());
             }
             let doc = self.try_doc().unwrap();
-            let mut c = doc.char_ptr;
+            let c = doc.char_ptr;
             let on_first_line = doc.loc().y == 0;
             let out_of_range = doc.out_of_range(0, doc.loc().y).is_err();
             if c == 0 && !on_first_line && out_of_range && doc.loc().y < doc.file.len_lines() {
@@ -172,22 +182,8 @@ impl Editor {
                 if !file.doc.info.read_only {
                     file.highlighter.edit(loc.y, line);
                 }
-            } else if !(c == 0 && on_first_line) {
-                // Backspace was pressed in the middle of the line, delete the character
-                c = c.saturating_sub(1);
-                if let Some(line) = doc.line(doc.loc().y) {
-                    if let Some(ch) = line.chars().nth(c) {
-                        let loc = Loc {
-                            x: c,
-                            y: doc.loc().y,
-                        };
-                        self.exe(Event::Delete(loc, ch.to_string()))?;
-                        let file = self.files.get_mut(self.ptr.clone()).unwrap();
-                        if !file.doc.info.read_only {
-                            file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
-                        }
-                    }
-                }
+            } else if c > 0 {
+                self.delete_grapheme(c - 1, false)?;
             }
         }
         Ok(())
@@ -200,22 +196,22 @@ impl Editor {
             if !doc.is_selection_empty() && !doc.info.read_only {
                 return self.backspace();
             }
-            let c = doc.char_ptr;
-            if let Some(line) = doc.line(doc.loc().y) {
-                if let Some(ch) = line.chars().nth(c) {
-                    let loc = Loc {
-                        x: c,
-                        y: doc.loc().y,
-                    };
-                    self.execute_edit(Event::Delete(loc, ch.to_string()), true)?;
-                    if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                        if !file.doc.info.read_only {
-                            file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
-                        }
-                    }
-                }
-            }
+            self.delete_grapheme(doc.char_ptr, true)?;
         }
+        Ok(())
+    }
+
+    fn delete_grapheme(&mut self, x: usize, forward: bool) -> Result<()> {
+        let doc = self.try_doc().unwrap();
+        let range = doc.grapheme_range(x);
+        if range.is_empty() || doc.info.read_only {
+            return Ok(());
+        }
+        let loc = Loc::at(range.start, doc.loc().y);
+        let text = doc.lines[loc.y].chars().skip(range.start).take(range.len()).collect();
+        self.execute_edit(Event::Delete(loc, text), forward)?;
+        let file = self.files.get_mut(&self.ptr).unwrap();
+        file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
         Ok(())
     }
 
@@ -234,21 +230,36 @@ impl Editor {
         Ok(())
     }
 
-    /// Delete the current line
-    pub fn delete_line(&mut self) -> Result<()> {
-        if self.try_doc().is_some() {
-            // Delete the line
+    /// Ctrl+D includes selected rows and extra carets. Plugins default to the current row.
+    pub fn delete_lines(&mut self, all: bool) -> Result<()> {
+        let Some(doc) = self.try_doc() else { return Ok(()) };
+        if doc.info.read_only {
+            return Ok(());
+        }
+        let primary = doc.loc().y;
+        let mut rows = std::collections::BTreeSet::from([primary]);
+        if all {
+            let anchor = doc.selection_anchor().y;
+            rows.extend(primary.min(anchor)..=primary.max(anchor));
+            rows.extend(doc.secondary_cursors.iter().map(|loc| loc.y));
+        }
+        let destination = primary - rows.range(..primary).count();
+        // Work upwards so pending row numbers remain valid.
+        for &y in rows.iter().rev() {
             let doc = self.try_doc().unwrap();
-            if doc.loc().y < doc.len_lines() {
-                let y = doc.loc().y;
-                let line = doc.line(y).unwrap();
+            if y < doc.len_lines() {
+                let line = doc.read_line(y).unwrap().into_owned();
                 self.exe(Event::DeleteLine(y, line))?;
-                let doc = self.try_doc().unwrap();
-                if !doc.info.read_only {
+                if rows.len() == 1 && y < self.highlighter().line_ref.len() {
                     self.highlighter().remove_line(y);
                 }
             }
         }
+        if rows.len() > 1 {
+            self.try_doc_mut().unwrap().move_to(&Loc::at(0, destination));
+            self.reload_highlight();
+        }
+        self.merge_cursors();
         Ok(())
     }
 
@@ -274,6 +285,9 @@ impl Editor {
     pub fn copy(&mut self) -> Result<bool> {
         if let Some(doc) = self.try_doc().filter(|doc| !doc.is_selection_empty()) {
             let selected_text = doc.selection_text();
+            if selected_text.is_empty() {
+                return Ok(false);
+            }
             self.terminal.copy(&selected_text)?;
             Ok(true)
         } else {
