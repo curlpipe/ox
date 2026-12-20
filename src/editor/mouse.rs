@@ -192,7 +192,7 @@ impl Editor {
                                 loc.x = doc.character_idx(&loc);
                                 if let Some((dbl_start, dbl_end)) = self.alt_click_state {
                                     let doc = self.try_doc().unwrap();
-                                    if loc.x > doc.cursor.selection_end.x {
+                                    if loc.x > doc.cursor.selection_char {
                                         // Find boundary of next word
                                         let next = doc.next_word_close(loc);
                                         let doc = self.try_doc_mut().unwrap();
@@ -301,10 +301,8 @@ impl Editor {
             self.update_cwd();
             if let Some(doc) = self.try_doc_mut() {
                 doc.select_word_at(&loc);
-                let mut selection = doc.cursor.selection_end;
-                let mut cursor = doc.cursor.loc;
-                selection.x = doc.character_idx(&selection);
-                cursor.x = doc.character_idx(&cursor);
+                let selection = doc.selection_anchor();
+                let cursor = doc.char_loc();
                 self.alt_click_state = Some((selection, cursor));
             }
         }

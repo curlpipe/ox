@@ -286,6 +286,7 @@ dependencies = [
  "smallvec",
  "sugars",
  "tempfile",
+ "unicode-segmentation",
  "unicode-width 0.2.3",
  "winapi-util",
 ]

@@ -11,8 +11,9 @@ use crossterm::{
     event::{KeyCode as KCode, KeyModifiers as KMod},
     style::{Attribute, Color, SetAttribute, SetBackgroundColor as Bg, SetForegroundColor as Fg},
 };
-use kaolinite::utils::{file_or_dir, get_cwd, get_parent, list_dir, width, width_char, Loc, Size};
+use kaolinite::utils::{file_or_dir, get_cwd, get_parent, list_dir, width, Loc, Size};
 use mlua::Lua;
+use unicode_segmentation::UnicodeSegmentation;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
@@ -136,6 +137,7 @@ impl Editor {
         self.push_down = usize::from(size.h >= 3 && config!(self.config, tab_line).enabled);
         // Update the cache before rendering
         self.update_render_cache(lua, size)?;
+        let tab_width = config!(self.config, document).tab_width;
         // Update the sizes of all tabs in each pane, including hidden tabs.
         for (ptr, bounds) in &self.render_cache.span {
             let Some((tabs, current)) = self.files.get_atom_mut(ptr) else {
@@ -144,6 +146,11 @@ impl Editor {
             let height = (bounds.h as usize).saturating_sub(self.push_down + 1).max(1);
             let lines = config!(self.config, line_numbers);
             for file in tabs.iter_mut() {
+                if file.doc.tab_width != tab_width {
+                    file.doc.set_tab_width(tab_width);
+                    file.doc.bring_cursor_in_viewport();
+                    file.reset_highlighter(&self.config);
+                }
                 let gutter = lines.gutter_in(file.doc.len_lines(), bounds.w as usize);
                 let viewport = Size { w: (bounds.w as usize).saturating_sub(gutter), h: height };
                 if file.doc.size != viewport {
@@ -257,6 +264,13 @@ impl Editor {
             let mut cache_bg = editor_bg;
             let mut cache_fg = editor_fg;
             // Gather the tokens
+            let visible;
+            let line = if line.contains('\0') {
+                visible = line.replace('\0', "␀");
+                &visible
+            } else {
+                line
+            };
             let tokens = fc.highlighter.line(at_line, line);
             let tokens = trim_fit(&tokens, doc.offset.x, w, tab_width);
             let mut x_disp = doc.offset.x;
@@ -282,13 +296,13 @@ impl Editor {
                     total_width += if text.bytes().all(|b| (b' '..=b'~').contains(&b)) {
                         text.len()
                     } else {
-                        text.chars().map(|c| width_char(&c, tab_width)).sum()
+                        width(&text, tab_width)
                     };
                     result.push_str(&text);
                     continue;
                 }
                 // Do the rendering (including selection where applicable)
-                for c in text.chars() {
+                for cluster in text.graphemes(true) {
                     let disp_loc = Loc::at(x_disp, at_line);
                     let char_loc = Loc::at(x_char, at_line);
                     // Work out selection
@@ -319,13 +333,13 @@ impl Editor {
                         result += &format!("{underline}{}{}", Bg(Color::White), Fg(Color::Black));
                     }
                     // Render the character
-                    result.push(c);
+                    result.push_str(cluster);
                     // Reset any multi-cursor display
                     if multi_cursor_here {
                         result += &format!("{no_underline}{cache_bg}{cache_fg}");
                     }
-                    x_char += 1;
-                    let c_width = width_char(&c, tab_width);
+                    x_char += cluster.chars().count();
+                    let c_width = width(cluster, tab_width);
                     x_disp += c_width;
                     total_width += c_width;
                 }

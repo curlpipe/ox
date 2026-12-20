@@ -12,10 +12,9 @@ pub struct DocumentMouse {
 
 impl DocumentMouse {
     pub fn capture(doc: &Document) -> Self {
-        let anchor = doc.cursor.selection_end;
         Self {
             caret: doc.char_loc(),
-            anchor: Loc::at(doc.character_idx(&anchor), anchor.y),
+            anchor: doc.selection_anchor(),
             secondary_cursors: doc.secondary_cursors.clone(),
         }
     }

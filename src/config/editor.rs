@@ -119,9 +119,9 @@ impl LuaUserData for Editor {
         });
         fields.add_field_method_get("selection", |_, editor| {
             if let Some(doc) = editor.try_doc() {
-                let loc = doc.cursor.selection_end;
+                let loc = doc.selection_anchor();
                 Ok(Some(LuaLoc {
-                    x: doc.character_idx(&loc),
+                    x: loc.x,
                     y: loc.y + 1,
                 }))
             } else {

@@ -17,6 +17,7 @@ regex = "1"
 ropey = "1.6.1"
 smallvec = "1"
 tempfile = "3"
+unicode-segmentation = "1.12"
 unicode-width = "0.2"
 
 [target.'cfg(windows)'.dependencies]

@@ -22,6 +22,8 @@ pub struct DocumentInfo {
     pub read_only: bool,
     /// Invalid UTF-8 was replaced on load. Never overwrite the original.
     pub lossy: bool,
+    bom: bool,
+    pub crlf: bool,
     /// Whether the final rope line contains text without a line ending.
     pub eol: bool,
     /// Contains the number of lines buffered into the document
@@ -54,6 +56,8 @@ impl Document {
                 eol: false,
                 read_only: false,
                 lossy: false,
+                bom: false,
+                crlf: false,
             },
             secondary_cursors: vec![],
         }
@@ -76,12 +80,21 @@ impl Document {
             .ok()
             .map(|modified| (metadata.len(), modified));
         let lossy = read_rope(source, &mut builder)?;
-        let file = builder.finish();
+        let mut file = builder.finish();
+        let bom = file.get_char(0) == Some('\u{feff}');
+        if bom {
+            file.remove(..1);
+        }
+        let first = file.line(0);
+        let crlf = first.len_chars() >= 2 && first.char(first.len_chars() - 2) == '\r'
+            && first.char(first.len_chars() - 1) == '\n';
         Ok(Self {
             info: DocumentInfo {
                 loaded_to: 0,
                 eol: file.line(file.len_lines() - 1).len_bytes() != 0,
                 lossy,
+                bom,
+                crlf,
                 read_only: metadata.permissions().readonly(),
             },
             event_mgmt: EventMgmt {
@@ -104,6 +117,15 @@ impl Document {
             in_redo: false,
             secondary_cursors: vec![],
         })
+    }
+
+    // Keep the UTF-8 signature out of editable text and undo history.
+    fn disk_content(&self, text: &Rope) -> Rope {
+        let mut content = text.clone();
+        if self.info.bom {
+            content.insert(0, "\u{feff}");
+        }
+        content
     }
 
     /// Check both metadata and bytes, even if a writer restored the timestamp.
@@ -132,7 +154,7 @@ impl Document {
                 .saved_content
                 .as_ref()
                 .ok_or(Error::ChangedOnDisk)?;
-            verify_contents(file, saved)?;
+            verify_contents(file, &self.disk_content(saved))?;
         }
         Ok(())
     }
@@ -181,6 +203,7 @@ impl Document {
                     .and_then(|()| original.sync_all());
                 if let Err(err) = result {
                     original.rewind()?;
+                    let saved = self.disk_content(saved);
                     saved.write_to(&mut original)?;
                     original.set_len(saved.len_bytes() as u64)?;
                     original.sync_all()?;
@@ -209,8 +232,9 @@ impl Document {
         if file.metadata()?.modified()? != copy.modified {
             return Err(Error::ChangedOnDisk);
         }
-        verify_contents(file, &copy.content)?;
-        self.disk_stamp = Some((copy.content.len_bytes() as u64, copy.modified));
+        let content = self.disk_content(&copy.content);
+        verify_contents(file, &content)?;
+        self.disk_stamp = Some((content.len_bytes() as u64, copy.modified));
         self.file_name = Some(copy.name);
         self.info.lossy = false;
         self.info.read_only = false;
@@ -264,7 +288,7 @@ impl Document {
         }
         let file = builder.prefix(".ox-").tempfile_in(parent)?;
         let mut writer = BufWriter::new(file.as_file());
-        self.file.write_to(&mut writer)?;
+        self.disk_content(&self.file).write_to(&mut writer)?;
         writer.flush()?;
         drop(writer);
         file.as_file().sync_all()?;

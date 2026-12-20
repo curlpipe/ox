@@ -2,12 +2,14 @@ use crate::event::Status;
 use crate::utils::soft_tab_at;
 use crate::{Document, Loc};
 use std::ops::Range;
+use unicode_segmentation::UnicodeSegmentation;
 
 /// Defines a cursor's position and any selection it may be covering
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct Cursor {
     pub loc: Loc,
     pub selection_end: Loc,
+    pub selection_char: usize,
 }
 
 impl Document {
@@ -61,6 +63,27 @@ impl Document {
         Status::None
     }
 
+    /// Character range of the grapheme containing x on the current line.
+    #[must_use]
+    pub fn grapheme_range(&self, x: usize) -> Range<usize> {
+        let Some(line) = self.lines.get(self.loc().y) else { return x..x };
+        if x >= line.len() {
+            return x..x;
+        }
+        if line.is_ascii() {
+            return x..x + 1;
+        }
+        let mut start = 0;
+        for cluster in line.graphemes(true) {
+            let end = start + cluster.chars().count();
+            if x < end {
+                return start..end;
+            }
+            start = end;
+        }
+        x..x
+    }
+
     /// Move the cursor left
     pub fn move_left(&mut self) -> Status {
         let r = self.select_left();
@@ -74,30 +97,11 @@ impl Document {
         if self.char_ptr == 0 {
             return Status::StartOfLine;
         }
-        // Pass any zero-width characters before moving left one display position.
-        while self.char_ptr > 1 && self.width_of(self.loc().y, self.char_ptr - 1) == 0 {
-            self.char_ptr -= 1;
-        }
-        // Determine the width of the character to traverse
-        let line = self.lines.get(self.loc().y)
-            .map(String::as_str)
-            .unwrap_or_default();
-        let soft_tab = self.char_ptr
-            .checked_sub(self.tab_width)
-            .is_some_and(|start| soft_tab_at(line, start, self.tab_width));
-        let width = if soft_tab {
-            // Push the character pointer up
-            self.char_ptr = self.char_ptr.saturating_sub(self.tab_width.saturating_sub(1));
-            // There are spaces that should be treated as tabs (so should traverse the tab width)
-            self.tab_width
-        } else {
-            // There are no spaces that should be treated as tabs
-            self.width_of(self.loc().y, self.char_ptr.saturating_sub(1))
-        };
-        // Move back the correct amount
-        self.cursor.loc.x = self.cursor.loc.x.saturating_sub(width);
-        // Update the character pointer
-        self.char_ptr = self.char_ptr.saturating_sub(1);
+        let Some(line) = self.lines.get(self.loc().y) else { return Status::StartOfLine };
+        self.char_ptr = self.char_ptr.checked_sub(self.tab_width)
+            .filter(|&start| soft_tab_at(line, start, self.tab_width))
+            .unwrap_or_else(|| self.grapheme_range(self.char_ptr - 1).start);
+        self.cursor.loc.x = self.display_idx(&self.char_loc());
         self.bring_cursor_in_viewport();
         self.old_cursor = self.loc().x;
         Status::None
@@ -120,24 +124,12 @@ impl Document {
         if self.char_ptr >= length {
             return Status::EndOfLine;
         }
-        // Determine the width of the character to traverse
-        let width = if soft_tab_at(line, self.char_ptr, self.tab_width) {
-            // Push the character pointer up
-            self.char_ptr += self.tab_width.saturating_sub(1);
-            // There are spaces that should be treated as tabs (so should traverse the tab width)
-            self.tab_width
+        self.char_ptr = if soft_tab_at(line, self.char_ptr, self.tab_width) {
+            self.char_ptr + self.tab_width
         } else {
-            // There are no spaces that should be treated as tabs
-            self.width_of(self.loc().y, self.char_ptr)
+            self.grapheme_range(self.char_ptr).end
         };
-        // Move forward the correct amount
-        self.cursor.loc.x += width;
-        // Update the character pointer
-        self.char_ptr += 1;
-        // Include trailing zero-width characters in the same cursor step.
-        while self.char_ptr < length && self.width_of(self.loc().y, self.char_ptr) == 0 {
-            self.char_ptr += 1;
-        }
+        self.cursor.loc.x = self.display_idx(&self.char_loc());
         self.bring_cursor_in_viewport();
         self.old_cursor = self.loc().x;
         Status::None
@@ -347,7 +339,7 @@ impl Document {
     /// Returns true if there is no active selection and vice versa
     #[must_use]
     pub fn is_selection_empty(&self) -> bool {
-        self.cursor.loc == self.cursor.selection_end
+        self.char_loc() == self.selection_anchor()
     }
 
     /// Will return the bounds of the current active selection
@@ -365,11 +357,14 @@ impl Document {
     /// Will return the bounds of the current active selection
     #[must_use]
     pub fn selection_loc_bound(&self) -> (Loc, Loc) {
-        let (mut left, mut right) = self.selection_loc_bound_disp();
-        // Convert into character indices
-        left.x = self.character_idx(&left);
-        right.x = self.character_idx(&right);
-        (left, right)
+        let cursor = self.char_loc();
+        let anchor = self.selection_anchor();
+        (cursor.min(anchor), cursor.max(anchor))
+    }
+
+    #[must_use]
+    pub fn selection_anchor(&self) -> Loc {
+        Loc::at(self.cursor.selection_char, self.cursor.selection_end.y)
     }
 
     /// Returns true if the provided location is within the current active selection
@@ -395,16 +390,8 @@ impl Document {
     /// Will return the current active selection as a range over file characters
     #[must_use]
     pub fn selection_range(&self) -> Range<usize> {
-        let mut cursor = self.cursor.loc;
-        let mut selection_end = self.cursor.selection_end;
-        cursor.x = self.character_idx(&cursor);
-        selection_end.x = self.character_idx(&selection_end);
-        let mut left = self.loc_to_file_pos(&cursor);
-        let mut right = self.loc_to_file_pos(&selection_end);
-        if left > right {
-            std::mem::swap(&mut left, &mut right);
-        }
-        left..right
+        let (left, right) = self.selection_loc_bound();
+        self.loc_to_file_pos(&left)..self.loc_to_file_pos(&right)
     }
 
     /// Will return the text contained within the current selection
@@ -426,6 +413,7 @@ impl Document {
     /// Cancels the current selection
     pub fn cancel_selection(&mut self) {
         self.cursor.selection_end = self.cursor.loc;
+        self.cursor.selection_char = self.char_ptr;
     }
 
     /// Create a new alternative cursor

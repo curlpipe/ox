@@ -82,8 +82,7 @@ impl Document {
         if self.tab_width == tab_width {
             return;
         }
-        let selection_end = self.cursor.selection_end;
-        let end = Loc::at(self.character_idx(&selection_end), selection_end.y);
+        let end = self.selection_anchor();
         let cursor = self.char_loc();
         self.tab_width = tab_width;
         self.reload_lines();
@@ -316,7 +315,7 @@ impl Document {
     }
 
     /// Calculate the display index from the character index on a certain line
-    fn display_idx(&self, loc: &Loc) -> usize {
+    pub fn display_idx(&self, loc: &Loc) -> usize {
         let mut idx = loc.x;
         // Account for double width characters
         idx += self.dbl_map.count(loc, false).unwrap_or(0);

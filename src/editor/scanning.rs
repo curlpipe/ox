@@ -212,7 +212,7 @@ impl Editor {
         // Gather data
         let editor_bg = Bg(config!(self.config, colors).editor_bg.to_color()?);
         let cache = self.try_doc().unwrap().char_loc();
-        let selection = self.try_doc().unwrap().cursor.selection_end;
+        let selection = self.try_doc().unwrap().cursor;
         // Prompt for a search term
         let mut target = String::new();
         let mut found = false;
@@ -250,7 +250,7 @@ impl Editor {
                     (KMod::NONE, KCode::Esc) => {
                         if let Some(doc) = self.try_doc_mut() {
                             doc.move_to(&cache);
-                            doc.cursor.selection_end = selection;
+                            doc.cursor = selection;
                         }
                         return Err(OxError::Cancelled);
                     }
@@ -276,14 +276,14 @@ impl Editor {
         if target.is_empty() {
             if let Some(doc) = self.try_doc_mut() {
                 doc.move_to(&cache);
-                doc.cursor.selection_end = selection;
+                doc.cursor = selection;
             }
             return Ok(());
         }
         if let Err(err) = synoptic::Regex::new(&target) {
             if let Some(doc) = self.try_doc_mut() {
                 doc.move_to(&cache);
-                doc.cursor.selection_end = selection;
+                doc.cursor = selection;
             }
             let message = err.to_string();
             self.feedback = crate::ui::Feedback::Error(
@@ -295,7 +295,7 @@ impl Editor {
         if !found {
             let doc = self.try_doc_mut().unwrap();
             doc.move_to(&cache);
-            doc.cursor.selection_end = selection;
+            doc.cursor = selection;
             self.feedback = Feedback::Info("No matches".into());
             return Ok(());
         }
@@ -334,7 +334,7 @@ impl Editor {
                     (KMod::NONE, KCode::Esc) => {
                         if let Some(doc) = self.try_doc_mut() {
                             doc.move_to(&cache);
-                            doc.cursor.selection_end = selection;
+                            doc.cursor = selection;
                         }
                         return Ok(());
                     }

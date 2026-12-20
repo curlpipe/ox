@@ -60,9 +60,14 @@ impl FileContainer {
         let document = config!(config, document);
         self.doc.set_tab_width(document.tab_width);
         self.file_type = document.file_types.identify(&mut self.doc);
+        self.reset_highlighter(config);
+    }
+
+    pub fn reset_highlighter(&mut self, config: &Config) {
+        let width = self.doc.tab_width;
         self.highlighter = self.file_type.as_ref().map_or_else(
-            || Highlighter::new(document.tab_width),
-            |kind| kind.get_highlighter(config, document.tab_width),
+            || Highlighter::new(width),
+            |kind| kind.get_highlighter(config, width),
         );
         self.highlighter.run(&self.doc.lines);
     }

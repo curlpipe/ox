@@ -2,7 +2,8 @@
 use crate::utils::{width, Loc};
 use smallvec::SmallVec;
 use std::collections::HashMap;
-use unicode_width::UnicodeWidthChar;
+use unicode_segmentation::UnicodeSegmentation;
+use unicode_width::UnicodeWidthStr;
 
 /// This is a type for making a note of the location of different characters
 /// `HashMap`<`y_pos`, Vec<(display, character)>>
@@ -212,18 +213,25 @@ pub fn form_width_maps(st: &str, tab_width: usize) -> (DblUsize, DblUsize, DblUs
     let mut tab = SmallVec::<[_; 4]>::new();
     let mut zero = SmallVec::<[_; 4]>::new();
     let mut idx = 0;
-    for (char_idx, ch) in st.chars().enumerate() {
-        if ch == '\t' {
-            tab.push((idx, char_idx));
-            idx += tab_width;
-        } else {
-            let width = if ch.is_ascii() { 1 } else { ch.width().unwrap_or(1) };
-            match width {
-                0 => zero.push((idx, char_idx)),
-                2 => dbl.push((idx, char_idx)),
-                _ => (),
+    let mut char_idx = 0;
+    for cluster in st.graphemes(true) {
+        // Charge a joined glyph's cells once, keeping scalar offsets for editing.
+        let mut remaining = cluster.width();
+        for ch in cluster.chars() {
+            if ch == '\t' {
+                tab.push((idx, char_idx));
+                idx += tab_width;
+            } else {
+                let cells = remaining.min(2);
+                match cells {
+                    0 => zero.push((idx, char_idx)),
+                    2 => dbl.push((idx, char_idx)),
+                    _ => (),
+                }
+                idx += cells;
+                remaining -= cells;
             }
-            idx += width;
+            char_idx += 1;
         }
     }
     (store_positions(dbl), store_positions(tab), store_positions(zero))

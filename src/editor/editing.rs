@@ -156,7 +156,7 @@ impl Editor {
                 return Ok(());
             }
             let doc = self.try_doc().unwrap();
-            let mut c = doc.char_ptr;
+            let c = doc.char_ptr;
             let on_first_line = doc.loc().y == 0;
             let out_of_range = doc.out_of_range(0, doc.loc().y).is_err();
             if c == 0 && !on_first_line && out_of_range && doc.loc().y < doc.file.len_lines() {
@@ -182,22 +182,8 @@ impl Editor {
                 if !file.doc.info.read_only {
                     file.highlighter.edit(loc.y, line);
                 }
-            } else if !(c == 0 && on_first_line) {
-                // Backspace was pressed in the middle of the line, delete the character
-                c = c.saturating_sub(1);
-                if let Some(line) = doc.line(doc.loc().y) {
-                    if let Some(ch) = line.chars().nth(c) {
-                        let loc = Loc {
-                            x: c,
-                            y: doc.loc().y,
-                        };
-                        self.exe(Event::Delete(loc, ch.to_string()))?;
-                        let file = self.files.get_mut(self.ptr.clone()).unwrap();
-                        if !file.doc.info.read_only {
-                            file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
-                        }
-                    }
-                }
+            } else if c > 0 {
+                self.delete_grapheme(c - 1, false)?;
             }
         }
         Ok(())
@@ -210,22 +196,22 @@ impl Editor {
             if !doc.is_selection_empty() && !doc.info.read_only {
                 return self.backspace();
             }
-            let c = doc.char_ptr;
-            if let Some(line) = doc.line(doc.loc().y) {
-                if let Some(ch) = line.chars().nth(c) {
-                    let loc = Loc {
-                        x: c,
-                        y: doc.loc().y,
-                    };
-                    self.execute_edit(Event::Delete(loc, ch.to_string()), true)?;
-                    if let Some(file) = self.files.get_mut(self.ptr.clone()) {
-                        if !file.doc.info.read_only {
-                            file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
-                        }
-                    }
-                }
-            }
+            self.delete_grapheme(doc.char_ptr, true)?;
         }
+        Ok(())
+    }
+
+    fn delete_grapheme(&mut self, x: usize, forward: bool) -> Result<()> {
+        let doc = self.try_doc().unwrap();
+        let range = doc.grapheme_range(x);
+        if range.is_empty() || doc.info.read_only {
+            return Ok(());
+        }
+        let loc = Loc::at(range.start, doc.loc().y);
+        let text = doc.lines[loc.y].chars().skip(range.start).take(range.len()).collect();
+        self.execute_edit(Event::Delete(loc, text), forward)?;
+        let file = self.files.get_mut(&self.ptr).unwrap();
+        file.highlighter.edit(loc.y, &file.doc.lines[loc.y]);
         Ok(())
     }
 

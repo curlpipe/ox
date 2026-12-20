@@ -8,6 +8,7 @@ use ropey::Rope;
 pub struct Snapshot {
     pub content: Rope,
     pub cursor: Cursor,
+    pub char_ptr: usize,
     pub secondary_cursors: Vec<Loc>,
 }
 
@@ -118,6 +119,7 @@ impl Document {
         Snapshot {
             content: self.file.clone(),
             cursor: self.cursor,
+            char_ptr: self.char_ptr,
             secondary_cursors: self.secondary_cursors.clone(),
         }
     }
@@ -128,8 +130,10 @@ impl Document {
         self.secondary_cursors = snapshot.secondary_cursors;
         self.update_eol();
         self.reload_lines();
+        self.char_ptr = snapshot.char_ptr;
+        self.cursor.loc.x = self.display_idx(&self.char_loc());
+        self.cursor.selection_end.x = self.display_idx(&self.selection_anchor());
         self.bring_cursor_in_viewport();
-        self.char_ptr = self.character_idx(&snapshot.cursor.loc);
         self.old_cursor = self.cursor.loc.x;
     }
 
