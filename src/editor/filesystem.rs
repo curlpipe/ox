@@ -106,7 +106,7 @@ impl Editor {
 
     /// Function to open a document into the editor
     pub fn open(&mut self, file_name: &str) -> Result<()> {
-        let file = self.open_fc(file_name)?;
+        let file = self.open_fc(file_name, true)?;
         self.insert_file(file);
         Ok(())
     }
@@ -122,9 +122,13 @@ impl Editor {
     }
 
     /// Function to create a file container
-    pub fn open_fc(&mut self, file_name: &str) -> Result<FileContainer> {
+    pub fn open_fc(&mut self, file_name: &str, focus_existing: bool) -> Result<FileContainer> {
         let path = document_path(file_name)?;
         if let Some((idx, ptr)) = self.files.find_document(&path) {
+            let file = get_file_name(file_name).unwrap_or_default();
+            if !focus_existing {
+                return Err(OxError::AlreadyOpen { file });
+            }
             // Move to existing file
             self.ptr.clone_from(&idx);
             self.files.move_to(idx, ptr);
@@ -134,7 +138,6 @@ impl Editor {
                 })?;
             }
             // Send out error message
-            let file = get_file_name(file_name).unwrap_or_default();
             return Err(OxError::AlreadyOpen { file });
         }
         let metadata = fs::metadata(file_name).map_err(KError::Io)?;

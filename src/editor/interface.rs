@@ -99,8 +99,8 @@ impl Editor {
             let (w, h) = (bounds.w as usize, bounds.h as usize);
             let text = match self.files.get_raw(&path) {
                 Some(FileLayout::Terminal(_)) => self.render_terminal(&path, row, w, h)?,
-                _ if row == 0 && config!(self.config, tab_line).enabled => self.render_tab_line(&path, lua, w)?,
-                _ if row + 1 == h => self.render_status_line(&path, lua, w)?,
+                _ if row == 0 && self.push_down != 0 => self.render_tab_line(&path, lua, w)?,
+                _ if row + 1 == h && h > 1 => self.render_status_line(&path, lua, w)?,
                 _ => self.render_file(&path, row.saturating_sub(self.push_down), Size { w, h }, sh)?,
             };
             result += &text;
@@ -133,8 +133,7 @@ impl Editor {
         self.needs_rerender = false;
         // Get size information
         let size = size()?;
-        let Size { w, mut h } = size;
-        h = h.saturating_sub(1 + self.push_down);
+        self.push_down = usize::from(size.h >= 3 && config!(self.config, tab_line).enabled);
         // Update the cache before rendering
         self.update_render_cache(lua, size)?;
         // Update the sizes of all tabs in each pane, including hidden tabs.
@@ -142,12 +141,15 @@ impl Editor {
             let Some((tabs, current)) = self.files.get_atom_mut(ptr) else {
                 continue;
             };
-            let height = (bounds.h as usize).saturating_sub(self.push_down + 1);
+            let height = (bounds.h as usize).saturating_sub(self.push_down + 1).max(1);
             let lines = config!(self.config, line_numbers);
             for file in tabs.iter_mut() {
-                let gutter = lines.gutter(file.doc.len_lines());
+                let gutter = lines.gutter_in(file.doc.len_lines(), bounds.w as usize);
                 let viewport = Size { w: (bounds.w as usize).saturating_sub(gutter), h: height };
                 if file.doc.size != viewport {
+                    if viewport.w > file.doc.size.w {
+                        file.doc.offset.x = 0;
+                    }
                     file.doc.size = viewport;
                     file.doc.bring_cursor_in_viewport();
                 }
@@ -171,7 +173,7 @@ impl Editor {
             self.terminal.push_rendered_row(&line);
         }
         // Render the feedback line
-        self.render_feedback_line(w, h)?;
+        self.render_feedback_line(size.w, size.h)?;
         // Move cursor to the correct location and perform render
         if let Some(Loc { x, y }) = self.cursor_position() {
             self.terminal.show_cursor();
@@ -191,7 +193,8 @@ impl Editor {
             FileLayout::Terminal(_) => self.render_cache.term_cursor?,
             FileLayout::Atom(_, _) => {
                 let cursor = self.try_doc()?.cursor_loc_in_screen()?;
-                Loc::at(cursor.x + self.dent(), cursor.y + self.push_down)
+                let gutter = (area.w as usize).saturating_sub(self.try_doc()?.size.w);
+                Loc::at(cursor.x + gutter, cursor.y + self.push_down)
             }
             _ => return None,
         };
@@ -216,7 +219,7 @@ impl Editor {
         let no_underline = SetAttribute(Attribute::NoUnderline);
         let tab_width = config!(self.config, document).tab_width;
         let line_numbers = config!(self.config, line_numbers);
-        let line_numbers_enabled = line_numbers.enabled;
+        let line_numbers_enabled = line_numbers.gutter_in(self.files.get(ptr).unwrap().doc.len_lines(), w) > 0;
         let ln_pad_left = line_numbers.padding_left;
         let ln_pad_right = line_numbers.padding_right;
         drop(line_numbers);
@@ -406,8 +409,15 @@ impl Editor {
         let tab_width = config!(self.config, document).tab_width;
         let (tabs, doc_idx) = self.files.get_atom(ptr).unwrap_or_default();
         for (c, file) in tabs.iter().enumerate() {
-            let render = tab_line.render(lua, file, &mut self.feedback);
-            length += width(&render, tab_width) + separator_width;
+            let mut render = tab_line.render(lua, file, &mut self.feedback, w);
+            if c == doc_idx && width(&render, tab_width) > w {
+                render = kaolinite::utils::trim(&render, 0, w, tab_width);
+            }
+            // Only separators between tabs count towards the fit.
+            length += width(&render, tab_width) + if c == 0 { 0 } else { separator_width };
+            if c > doc_idx && length > w {
+                break;
+            }
             headers.push(render);
             if c == doc_idx {
                 idx = headers.len().saturating_sub(1);
@@ -435,14 +445,8 @@ impl Editor {
         let (tabs, idx, _) = self.get_tab_parts(ptr, lua, w);
         let mut result = format!("{tab_inactive_fg}{tab_inactive_bg}");
         for (c, header) in tabs.iter().enumerate() {
-            // Work out what to render and what not to render based on situation
-            let pushes_over =
-                (current_width + width(header, tab_width) + usize::from(separator_enabled))
-                    .saturating_sub(w);
-            if current_width + width(header, tab_width) > w {
-                break;
-            }
-            let render_sep = separator_enabled && pushes_over == 0;
+            let header_width = width(header, tab_width);
+            let render_sep = separator_enabled && current_width + header_width < w;
             // Calculate the string format
             if c == idx {
                 result += &format!(
@@ -454,11 +458,7 @@ impl Editor {
             } else {
                 result += &format!("{header}{}", if render_sep { "│" } else { "" });
             }
-            current_width += width(header, tab_width) + usize::from(render_sep);
-            // Don't bother continuing to render if we've gone over
-            if pushes_over > 0 {
-                break;
-            }
+            current_width += header_width + usize::from(render_sep);
         }
         // Pad out
         result += &" ".to_string().repeat(w.saturating_sub(current_width));
@@ -497,7 +497,7 @@ impl Editor {
 
     /// Render the feedback line
     pub fn render_feedback_line(&mut self, w: usize, h: usize) -> Result<()> {
-        self.terminal.goto(0, h + 2);
+        self.terminal.goto(0, h);
         let content = self.feedback.render(&config!(self.config, colors), w)?;
         display!(self, content);
         Ok(())

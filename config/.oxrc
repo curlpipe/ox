@@ -353,14 +353,14 @@ commands = {
             else
                 result = editor:open_split_down(file)
             end
-        elseif arguments[1] == "grow" then
-            result = true
-            local amount = tonumber(arguments[3]) or 0.15
-            editor:grow_split(amount, arguments[2])
-        elseif arguments[1] == "shrink" then
-            result = true
-            local amount = tonumber(arguments[3]) or 0.15
-            editor:shrink_split(amount, arguments[2])
+        elseif direction == "grow" or direction == "shrink" then
+            local amount = tonumber(arguments[3] or "0.15")
+            if not amount or amount <= 0 then
+                return editor:display_error("Split size must be a positive number")
+            end
+            if direction == "grow" then editor:grow_split(amount, file)
+            else editor:shrink_split(amount, file) end
+            return
         elseif arguments[1] == "focus" then
             result = true
             if arguments[2] == "up" then
@@ -378,8 +378,8 @@ commands = {
             result = true
             editor:display_error(tostring(arguments[1]) .. " is not a valid split command")
         end
-        if not result then
-            editor:display_error("Failed to open file, please check your path")
+        if not result and (file == "terminal" or file == "term") then
+            editor:display_error("Failed to open terminal")
         end
     end,
     ["macro"] = function(arguments)

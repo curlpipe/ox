@@ -50,8 +50,7 @@ impl Editor {
         // Calculate various things beforehand
         let row = event.row as usize;
         let col = event.column as usize;
-        let tab_enabled = config!(self.config, tab_line).enabled;
-        let tab = usize::from(tab_enabled);
+        let tab = self.push_down;
         // From a mouse click, locate the split that the user has clicked on
         let at_idx = self
             .render_cache
@@ -65,14 +64,14 @@ impl Editor {
             match self.files.get_raw(&idx) {
                 Some(FileLayout::Atom(tabs, doc_idx)) => {
                     let Some(file) = tabs.get(*doc_idx) else { return MouseLocation::Out };
-                    let dent = config!(self.config, line_numbers).gutter(file.doc.len_lines());
+                    let dent = config!(self.config, line_numbers).gutter_in(file.doc.len_lines(), area.w as usize);
                     // Split that user clicked in located - adjust event location
                     let clicked = Loc {
                         x: col - area.left(),
                         y: row - area.y as usize,
                     };
                     // Work out where the user clicked
-                    if clicked.y == 0 && tab_enabled {
+                    if clicked.y == 0 && tab != 0 {
                         // Clicked on tab line
                         let (tabs, _, offset) =
                             self.get_tab_parts(&idx, lua, area.w as usize);
@@ -90,12 +89,14 @@ impl Editor {
                         }
                         // Did not click on a tab
                         MouseLocation::Out
-                    } else if clicked.y + 1 == area.h as usize || clicked.x < dent {
+                    } else if clicked.y + 1 == area.h as usize && area.h > 1 {
+                        MouseLocation::Out
+                    } else if clicked.x < dent && !matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) {
                         MouseLocation::Out
                     } else {
                         let offset = file.doc.offset;
                         MouseLocation::File(idx, Loc {
-                            x: clicked.x - dent + offset.x,
+                            x: clicked.x.saturating_sub(dent) + offset.x,
                             y: clicked.y.saturating_sub(tab) + offset.y,
                         })
                     }
@@ -186,9 +187,7 @@ impl Editor {
                 MouseEventKind::Drag(MouseButton::Left) => {
                     match self.find_mouse_location(lua, event) {
                         MouseLocation::File(idx, mut loc) => {
-                            if self.try_doc().is_some() {
-                                self.ptr.clone_from(&idx);
-                                self.update_cwd();
+                            if self.ptr == idx && self.try_doc().is_some() {
                                 let doc = self.try_doc().unwrap();
                                 loc.x = doc.character_idx(&loc);
                                 if let Some((dbl_start, dbl_end)) = self.alt_click_state {
@@ -220,9 +219,7 @@ impl Editor {
                 MouseEventKind::Drag(MouseButton::Right) => {
                     match self.find_mouse_location(lua, event) {
                         MouseLocation::File(idx, mut loc) => {
-                            if self.try_doc().is_some() {
-                                self.ptr.clone_from(&idx);
-                                self.update_cwd();
+                            if self.ptr == idx && self.try_doc().is_some() {
                                 let doc = self.try_doc_mut().unwrap();
                                 loc.x = doc.character_idx(&loc);
                                 if let Some((line_start, line_end)) = self.alt_click_state {
@@ -254,9 +251,7 @@ impl Editor {
                 MouseEventKind::ScrollDown | MouseEventKind::ScrollUp => {
                     let scroll_amount = config!(self.config, terminal).scroll_amount;
                     if let MouseLocation::File(idx, _) = self.find_mouse_location(lua, event) {
-                        self.ptr.clone_from(&idx);
-                        self.update_cwd();
-                        if let Some(doc) = self.try_doc_mut() {
+                        if let Some(doc) = self.files.get_mut(&idx).map(|file| &mut file.doc) {
                             for _ in 0..scroll_amount {
                                 if event.kind == MouseEventKind::ScrollDown {
                                     doc.scroll_down();

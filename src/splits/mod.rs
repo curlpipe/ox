@@ -540,11 +540,15 @@ impl Editor {
     }
 
     pub fn split_frame(&mut self, size: Size) {
-        let rest = self.splits.arrange(size, self.split_minimum());
+        let minimum = self.split_minimum();
+        let rest = self.splits.arrange(size, minimum);
         self.render_cache.editor_area = rest;
         let full = self.splits.fullscreen();
         self.render_cache.span.clear();
-        if !full {
+        if !full && (rest.w < minimum.w as i64 || rest.h < minimum.h as i64) && self.files.get_raw(&self.ptr).is_some() {
+            // When panes cannot fit, keep the edit target visible.
+            self.render_cache.span.push((self.ptr.clone(), rest));
+        } else if !full {
             self.files.span(
                 rest,
                 &config!(self.config, line_numbers),
@@ -598,9 +602,16 @@ impl Editor {
             File(&'a Vec<usize>),
             Plugin(u64),
         }
-        let files = self
-            .render_cache
-            .span
+        // Navigate the normal layout even when only the focused pane fits.
+        let mut layout = Vec::new();
+        let span = if self.render_cache.span.len() == 1 && self.files.n_atoms() > 1 {
+            self.files.span(Rect::from(self.split_minimum()), &config!(self.config, line_numbers),
+                self.push_down + 1, &mut Vec::new(), &mut layout);
+            &layout
+        } else {
+            &self.render_cache.span
+        };
+        let files = span
             .iter()
             .map(|(path, area)| (Target::File(path), *area));
         let plugins = self.splits.list.iter().filter_map(|p| {

@@ -294,6 +294,9 @@ impl Document {
 
     /// Move the view down
     pub fn scroll_down(&mut self) {
+        if self.offset.y >= self.len_lines().saturating_sub(self.size.h) {
+            return;
+        }
         self.offset.y += 1;
         self.load_to(self.offset.y + self.size.h);
     }

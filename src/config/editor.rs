@@ -820,7 +820,13 @@ impl LuaUserData for Editor {
                 Ok(())
             });
             methods.add_method_mut(format!("open_split_{name}"), move |_, editor, file: String| {
-                let Ok(fc) = editor.open_fc(&file) else { return Ok(false) };
+                let fc = match editor.open_fc(&file, false) {
+                    Ok(fc) => fc,
+                    Err(err) => {
+                        editor.feedback = Feedback::Error(err.to_string());
+                        return Ok(false);
+                    }
+                };
                 editor.open_pane(edge, FileLayout::Atom(vec![fc], 0));
                 editor.update_cwd();
                 Ok(true)
@@ -838,8 +844,10 @@ impl LuaUserData for Editor {
         }
         for (name, sign) in [("grow_split", 1.0), ("shrink_split", -1.0)] {
             methods.add_method_mut(name, move |_, editor, (amount, axis): (f64, String)| {
-                if matches!(axis.as_str(), "width" | "height") {
-                    editor.files.resize(&editor.ptr, axis == "width", amount * sign);
+                if !amount.is_finite() || amount <= 0.0 || !matches!(axis.as_str(), "width" | "height") {
+                    editor.feedback = Feedback::Error("Invalid split size or axis".into());
+                } else if !editor.files.resize(&editor.ptr, axis == "width", amount * sign) {
+                    editor.feedback = Feedback::Error("Cannot resize this split by that amount".into());
                 }
                 Ok(())
             });

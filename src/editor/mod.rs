@@ -174,6 +174,7 @@ impl Editor {
             Some(FileLayout::Terminal(_)) => self.files.close_pane(&mut self.ptr),
             _ => (),
         }
+        self.update_cwd();
         // A plugin may keep running after the last document closes.
         self.active = !matches!(
             self.files,

@@ -331,9 +331,8 @@ impl FileLayout {
         } else {
             *share - delta
         };
-        if next > 0.0 && next < 1.0 {
-            *share = next;
-        }
+        // Layout enforces the minimum visible size of both children.
+        *share = next.clamp(0.0, 1.0);
         true
     }
 }

@@ -177,7 +177,7 @@ impl Editor {
                         self.ptr = pane.clone();
                         self.files.move_to(pane, tab);
                     } else {
-                        let file = self.open_fc(&name)?;
+                        let file = self.open_fc(&name, false)?;
                         let valid = file.doc.read_line(hit.start.y).is_some_and(|line| {
                             let byte = Searcher::char_to_raw(hit.start.x, &line);
                             line[..byte].chars().count() == hit.start.x && pattern.find_at(&line, byte).is_some_and(|m| {
