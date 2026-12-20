@@ -66,6 +66,7 @@ pub struct Editor {
     pub splits: crate::splits::Splits,
     /// Project directory shared by search and the file tree.
     project_root: Option<String>,
+    explicit_project: bool,
 }
 
 impl Editor {
@@ -91,6 +92,7 @@ impl Editor {
             render_cache: RenderCache::default(),
             splits: Default::default(),
             project_root: None,
+            explicit_project: false,
         })
     }
 

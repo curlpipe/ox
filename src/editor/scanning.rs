@@ -23,23 +23,45 @@ struct Hit {
     preview: String,
 }
 
+// Apply the same exclusions to directory entries and open buffers.
+fn excluded(path: &Path) -> bool {
+    const SKIP: &[&str] = &[
+        ".git", ".hg", ".svn", ".idea", ".vscode", ".vs", ".fleet", ".settings",
+        ".project", ".classpath", "node_modules", "target", ".venv", "__pycache__",
+    ];
+    path.iter().any(|part| {
+        let name = part.to_string_lossy();
+        #[cfg(windows)]
+        let name = name.to_ascii_lowercase();
+        SKIP.contains(&name.as_ref()) || name.ends_with(".iml") || name.ends_with(".code-workspace")
+    })
+}
+
 impl Editor {
-    fn project_matches(&mut self, root: &Path, pattern: &regex::Regex, limit: usize) -> Vec<Hit> {
-        // Don't descend through symlinks or scan generated dependency and VCS trees.
-        const SKIP: &[&str] = &[".git", ".hg", ".svn", "node_modules", "target", ".venv", "__pycache__"];
+    fn project_matches(&mut self, root: &Path, pattern: &regex::Regex, limit: usize) -> Result<(Vec<Hit>, usize)> {
+        let mut skipped = 0;
         let mut dirs = vec![root.to_owned()];
         let mut files = BTreeMap::new();
         while let Some(dir) = dirs.pop() {
-            let Ok(entries) = std::fs::read_dir(dir) else {
-                continue;
+            let entries = match std::fs::read_dir(&dir) {
+                Ok(entries) => entries,
+                Err(err) if dir == root => return Err(OxError::FileOperation {
+                    msg: format!("Reopen project folder {}: {err}", dir.display()),
+                }),
+                Err(_) => { skipped += 1; continue; }
             };
-            for entry in entries.flatten() {
+            for entry in entries {
+                let Ok(entry) = entry else { skipped += 1; continue };
+                if excluded(Path::new(&entry.file_name())) {
+                    continue;
+                }
                 let Ok(kind) = entry.file_type() else {
+                    skipped += 1;
                     continue;
                 };
                 if kind.is_file() {
                     files.insert(entry.path(), None);
-                } else if kind.is_dir() && !SKIP.contains(&entry.file_name().to_string_lossy().as_ref()) {
+                } else if kind.is_dir() {
                     dirs.push(entry.path());
                 }
             }
@@ -50,7 +72,12 @@ impl Editor {
         self.files.for_each_file_mut(&mut |file| {
             if let Some(name) = &file.doc.file_name {
                 let path = PathBuf::from(name);
-                if path.starts_with(root) {
+                if path.strip_prefix(root).is_ok_and(|p| !excluded(p)) {
+                    if file.doc.info.lossy {
+                        files.remove(&path);
+                        skipped += 1;
+                        return;
+                    }
                     files.insert(path, Some(file.doc.file.clone()));
                 }
             }
@@ -61,33 +88,40 @@ impl Editor {
                 Box::new(Cursor::new(buffer.to_string()))
             } else {
                 let Ok(file) = std::fs::File::open(&path) else {
+                    skipped += 1;
                     continue;
                 };
                 Box::new(BufReader::new(file))
             };
-            for (y, line) in reader.lines().enumerate() {
-                let Ok(line) = line else { break };
-                if line.contains('\0') {
+            let before = hits.len();
+            let mut y = 0;
+            for line in reader.lines() {
+                let Some(line) = line.ok().filter(|s| !s.contains('\0')) else {
+                    hits.truncate(before);
+                    skipped += 1;
                     break;
-                }
-                // Regex offsets are bytes, document positions count characters.
-                let (mut byte, mut x) = (0, 0);
-                for found in pattern.find_iter(&line) {
-                    x += line[byte..found.start()].chars().count();
-                    byte = found.start();
-                    hits.push(Hit {
-                        path: path.clone(),
-                        start: Loc::at(x, y),
-                        end: Loc::at(x + found.as_str().chars().count(), y),
-                        preview: line.trim().chars().take(100).collect(),
-                    });
-                    if hits.len() == limit {
-                        return hits;
+                };
+                // BufRead handles LF and CRLF. Include Ropey's other separators.
+                for line in line.split(['\r', '\u{b}', '\u{c}', '\u{85}', '\u{2028}', '\u{2029}']) {
+                    // Regex offsets are bytes, document positions count characters.
+                    let (mut byte, mut x) = (0, 0);
+                    for found in pattern.find_iter(line).take(limit - hits.len()) {
+                        x += line[byte..found.start()].chars().count();
+                        byte = found.start();
+                        let from = line[..byte].char_indices().rev().nth(11).map_or(0, |(i, _)| i);
+                        hits.push(Hit {
+                            path: path.clone(),
+                            start: Loc::at(x, y),
+                            end: Loc::at(x + found.as_str().chars().count(), y),
+                            preview: line[from..].chars().take(100).collect(),
+                        });
                     }
+                    y += 1;
                 }
             }
+            if hits.len() == limit { break; }
         }
-        hits
+        Ok((hits, skipped))
     }
 
     pub fn project_search(&mut self, lua: &Lua) -> Result<()> {
@@ -100,10 +134,13 @@ impl Editor {
         if query.is_empty() {
             return Ok(());
         }
-        let pattern = regex::Regex::new(&query).map_err(std::io::Error::other)?;
-        let mut hits = self.project_matches(&root, &pattern, LIMIT + 1);
+        let pattern = regex::Regex::new(&query).map_err(|err| OxError::FileOperation {
+            msg: err.to_string().lines().last().unwrap_or("Invalid pattern").into(),
+        })?;
+        let (mut hits, skipped) = self.project_matches(&root, &pattern, LIMIT + 1)?;
+        let coverage = if skipped == 0 { String::new() } else { format!(" ({skipped} skipped)") };
         if hits.is_empty() {
-            self.feedback = Feedback::Info("No matches in project".into());
+            self.feedback = Feedback::Info(format!("No matches in project{coverage}"));
             return Ok(());
         }
         let total = if hits.len() > LIMIT {
@@ -116,8 +153,11 @@ impl Editor {
         loop {
             let hit: &Hit = &hits[index];
             let name = hit.path.strip_prefix(&root).unwrap_or(&hit.path);
+            let name = if name.as_os_str().len() > size()?.w / 3 {
+                name.file_name().map(Path::new).unwrap_or(name)
+            } else { name };
             let label = format!(
-                "[{}/{total}] {}:{}:{}  {}",
+                "[{}/{total}]{coverage} {}:{}:{}  {}",
                 index + 1,
                 name.display(),
                 hit.start.y + 1,
@@ -132,7 +172,25 @@ impl Editor {
                 Some((_, KCode::Up | KCode::Left)) => index = (index + hits.len() - 1) % hits.len(),
                 Some((_, KCode::Down | KCode::Right)) => index = (index + 1) % hits.len(),
                 Some((_, KCode::Enter)) => {
-                    self.focus_file(&hit.path.to_string_lossy())?;
+                    let name = hit.path.to_string_lossy();
+                    if let Some((pane, tab)) = self.files.find_document(&name) {
+                        self.ptr = pane.clone();
+                        self.files.move_to(pane, tab);
+                    } else {
+                        let file = self.open_fc(&name)?;
+                        let valid = file.doc.read_line(hit.start.y).is_some_and(|line| {
+                            let byte = Searcher::char_to_raw(hit.start.x, &line);
+                            line[..byte].chars().count() == hit.start.x && pattern.find_at(&line, byte).is_some_and(|m| {
+                                m.start() == byte && m.as_str().chars().count() == hit.end.x - hit.start.x
+                            })
+                        });
+                        if !valid {
+                            return Err(OxError::FileOperation { msg: "Result changed. Search again.".into() });
+                        }
+                        self.insert_file(file);
+                        self.next();
+                    }
+                    self.update_cwd();
                     self.splits.focus_editor();
                     if let Some(doc) = self.try_doc_mut() {
                         doc.move_to(&hit.end);

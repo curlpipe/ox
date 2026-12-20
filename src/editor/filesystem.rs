@@ -37,7 +37,7 @@ fn detect_root(dir: &Path) -> &Path {
     ];
     if let Some(root) = dir
         .ancestors()
-        .find(|p| markers.iter().any(|m| p.join(m).exists()))
+        .find(|p| p.join(".git").is_dir() || markers.iter().any(|m| p.join(m).is_file()))
     {
         return root;
     }
@@ -91,13 +91,27 @@ impl Editor {
             return Err(OxError::InvalidPath);
         }
         self.project_root = Some(get_absolute_path(folder).ok_or(OxError::InvalidPath)?);
+        self.explicit_project = true;
         self.greet = false;
         Ok(())
+    }
+
+    /// Use the selected folder until a file inside it supplies a working directory.
+    pub fn project_base(&self) -> Option<&Path> {
+        let root = Path::new(self.project_root.as_deref()?);
+        let current = self.try_doc().and_then(|doc| doc.file_name.as_deref());
+        (self.explicit_project && !current.is_some_and(|p| Path::new(p).starts_with(root)))
+            .then_some(root)
     }
 
     /// Function to open a document into the editor
     pub fn open(&mut self, file_name: &str) -> Result<()> {
         let file = self.open_fc(file_name)?;
+        self.insert_file(file);
+        Ok(())
+    }
+
+    pub fn insert_file(&mut self, file: FileContainer) {
         if let Some((files, ptr)) = self.files.get_atom_mut(&self.ptr) {
             // Atom already exists
             files.insert((*ptr + 1).min(files.len()), file);
@@ -105,7 +119,6 @@ impl Editor {
             // Atom ought to be created
             self.files = FileLayout::Atom(vec![file], 0);
         }
-        Ok(())
     }
 
     /// Function to create a file container
@@ -222,7 +235,8 @@ impl Editor {
             while file_name.is_empty() {
                 file_name = self.prompt("Filename required. Save as")?;
             }
-            let path = document_path(&file_name)?;
+            let destination = self.project_base().unwrap_or(Path::new("")).join(&file_name);
+            let path = document_path(&destination.to_string_lossy())?;
             let same = self.try_doc().unwrap().file_name.as_deref() == Some(&path);
             if !same && self.files.find_document(&path).is_some() {
                 return Err(OxError::AlreadyOpen { file: file_name });

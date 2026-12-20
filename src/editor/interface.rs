@@ -628,7 +628,7 @@ impl Editor {
     /// Prompt for selecting a file
     #[allow(clippy::similar_names)]
     pub fn path_prompt(&mut self) -> Result<String> {
-        let mut input = get_cwd()
+        let mut input = self.project_base().map(|p| p.display().to_string()).or_else(get_cwd)
             .map(|p| {
                 if p.ends_with(std::path::MAIN_SEPARATOR) {
                     p
