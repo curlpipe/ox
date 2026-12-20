@@ -323,6 +323,13 @@ impl Editor {
         }
     }
 
+    pub fn check_destination(&self, path: &str) -> io::Result<()> {
+        if self.files.find_document(&document_path(path)?).is_some() {
+            return Err(io::Error::new(ErrorKind::AlreadyExists, "Destination already open"));
+        }
+        Ok(())
+    }
+
     pub fn create_path(path: &str) -> io::Result<()> {
         if path.ends_with(std::path::is_separator) {
             fs::create_dir_all(path)
@@ -378,13 +385,18 @@ impl Editor {
             return Err(io::Error::other("Folders can't be deleted in Ox: too dangerous").into());
         }
         let path = get_absolute_path(name).unwrap_or_else(|| name.to_owned());
-        let question = if self.files.find(&path).is_some() {
-            format!("Delete {name} and close its open tabs without saving? [y/N]")
-        } else {
-            format!("Delete {name}? [y/N]")
-        };
-        if !self.prompt(question)?.trim().eq_ignore_ascii_case("y") {
+        let original = same_file::Handle::from_path(name)?;
+        let file = get_file_name(name).unwrap_or_default();
+        let warning = if self.files.find(&path).is_some() { " and discard edits" } else { "" };
+        let room = size()?.w.saturating_sub(warning.len() + 21);
+        let file = kaolinite::utils::trim(&file, 0, room, 4);
+        let question = format!("Delete {file}{warning}? [y/N]");
+        let answer = self.prompt(question)?;
+        if !matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes") {
             return Ok(false);
+        }
+        if original != same_file::Handle::from_path(name)? {
+            return Err(io::Error::other("File changed during confirmation. Delete cancelled").into());
         }
         fs::remove_file(name)?;
         while let Some((pane, index)) = self.files.find(&path) {
@@ -402,13 +414,30 @@ impl Editor {
     }
 
     pub fn move_path(&mut self, old_file: &str, path: &str) -> Result<()> {
-        // On Unix rename can silently replace an existing destination.
-        if Path::new(path).symlink_metadata().is_ok() {
-            return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination exists").into());
-        }
         let old = get_absolute_path(old_file).unwrap_or_else(|| old_file.to_owned());
-        fs::rename(old_file, path)?;
-        let path = get_absolute_path(path).unwrap_or_else(|| path.to_owned());
+        let case_change = cfg!(windows) && old_file != path && old_file.eq_ignore_ascii_case(path)
+            && get_absolute_path(path).as_deref() == Some(old.as_str());
+        // On Unix rename can silently replace an existing destination.
+        if !case_change {
+            if Path::new(path).symlink_metadata().is_ok() {
+                return Err(io::Error::new(io::ErrorKind::AlreadyExists, "Destination exists").into());
+            }
+            self.check_destination(path)?;
+        }
+        // Windows locks ancestors of the process working directory.
+        let target = std::path::absolute(path)?;
+        let cwd = env::current_dir()?;
+        if cfg!(windows) && cwd.starts_with(&old) {
+            let source = std::path::absolute(old_file)?;
+            env::set_current_dir(source.parent().ok_or(OxError::InvalidPath)?)?;
+            if let Err(err) = fs::rename(&source, &target) {
+                env::set_current_dir(cwd)?;
+                return Err(err.into());
+            }
+        } else {
+            fs::rename(old_file, &target)?;
+        }
+        let path = canonical_path_name(&target.canonicalize().unwrap_or(target));
         if self.project_root.as_ref() == Some(&old) {
             self.project_root = Some(path.clone());
         }
@@ -430,6 +459,7 @@ impl Editor {
             };
             file.set_path(new_name, cfg);
         });
+        self.update_cwd();
         Ok(())
     }
 }

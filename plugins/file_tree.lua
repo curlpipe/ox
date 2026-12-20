@@ -87,14 +87,16 @@ local function rebuild(wanted)
             local ok, entries = pcall(editor.read_dir, editor, item.path, tree.icons and tree.language_icons)
             if not ok then
                 expanded[item.path] = nil
-                editor:display_error(tostring(entries))
+                editor:display_error(tostring(entries):match("^[^\n]+"))
                 return
             end
             table.sort(entries, before)
             children[item.path] = entries
         end
         for _, child in ipairs(children[item.path]) do
-            if tree.show_hidden or child.name:sub(1, 1) ~= "." then visit(child, depth + 1) end
+            if tree.show_hidden or (not child.hidden and child.name:sub(1, 1) ~= ".") then
+                visit(child, depth + 1)
+            end
         end
     end
     visit({path = root, name = root:match("[^/\\]+$") or root, dir = true}, 0)
@@ -188,6 +190,12 @@ end
 
 activate = function(enter_folder)
     local item = items[selected]
+    if item.dir and item.path and not editor:is_directory(item.path) then
+        children, selected = {}, 2
+        rebuild()
+        draw()
+        return editor:display_error("Folder moved or unavailable")
+    end
     if selected == 1 then
         change_root(item.path)
     elseif not item.dir then
@@ -196,14 +204,18 @@ activate = function(enter_folder)
         change_root(item.path)
     else
         expanded[item.path] = not expanded[item.path]
-        children[item.path] = nil
+        if expanded[item.path] then children = {} end
         rebuild(item.path)
         draw()
     end
 end
 
 local function delete()
-    if selected == 1 or not editor:delete_file(items[selected].path) then return end
+    local item = items[selected]
+    if item.dir then return editor:display_error("Folders cannot be deleted") end
+    local ok, deleted = pcall(editor.delete_file, editor, item.path)
+    if not ok then return editor:display_error(tostring(deleted):match("^[^\n]+")) end
+    if not deleted then return end
     selected, children = selected - 1, {}
     rebuild()
     draw()
@@ -253,6 +265,11 @@ local function edit(action)
     if selected == 1 and action ~= "new" then return end
     if action == "copy" and item.dir then return editor:display_error("Not a file") end
     if not item.path then return end
+    if action == "copy" and editor:has_unsaved_changes(item.path) then
+        local answer = editor:prompt("Unsaved edits will be excluded. Copy disk version? [y/N]", true)
+        answer = answer and answer:lower():match("^%s*(.-)%s*$")
+        if answer ~= "y" and answer ~= "yes" then return end
+    end
     local base = action == "new" and item.dir and item.path or editor:parent_path(item.path)
     if not base then return end
     -- Let the input receive ordinary letters, including n, m, c and d.
@@ -272,7 +289,8 @@ local function finish(path)
     ui:on_key(shortcuts)
     selected, offset = saved.selected, saved.offset
     if path then
-        children = {}
+        -- Fall back to the root when the destination is hidden or outside the tree.
+        children, selected = {}, 2
         if saved.action == "move" then expanded[path] = expanded[saved.item.path] end
     else
         expanded = saved.expanded
@@ -292,7 +310,12 @@ local function submit()
     if directory and action ~= "new" then path = path .. item.name end
     local ok, message = pcall(function()
         if action == "new" then
+            if directory and editor:is_directory(path) then return "Folder already exists" end
             editor:create_path(path)
+            if directory then
+                editing.prefix = nil
+                preview(value)
+            end
             return directory and "Folder created" or "File created"
         elseif action == "copy" then
             editor:copy_file(item.path, path)

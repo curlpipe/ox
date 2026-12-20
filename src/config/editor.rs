@@ -39,12 +39,20 @@ fn file_methods<T: LuaUserData, M: LuaUserDataMethods<T>>(methods: &mut M) {
             .parent()
             .map(|p| p.to_string_lossy().into_owned()))
     });
-    methods.add_function("create_path", |_, (_, path): (LuaAnyUserData, String)| {
+    methods.add_function("create_path", |_, (owner, path): (LuaAnyUserData, String)| {
+        if owner.is::<Editor>() {
+            owner.borrow::<Editor>()?.check_destination(&path)?;
+        }
         Ok(Editor::create_path(&path)?)
     });
     methods.add_function(
         "copy_file",
-        |_, (_, from, to): (LuaAnyUserData, String, String)| Ok(Editor::copy_file(&from, &to)?),
+        |_, (owner, from, to): (LuaAnyUserData, String, String)| {
+            if owner.is::<Editor>() {
+                owner.borrow::<Editor>()?.check_destination(&to)?;
+            }
+            Ok(Editor::copy_file(&from, &to)?)
+        },
     );
     methods.add_function(
         "read_file",
@@ -699,6 +707,11 @@ impl LuaUserData for Editor {
                     row.set("name", entry.file_name().to_string_lossy().as_ref())?;
                     let dir = path.is_dir();
                     row.set("dir", dir)?;
+                    #[cfg(windows)]
+                    {
+                        use std::os::windows::fs::MetadataExt;
+                        row.set("hidden", entry.metadata().is_ok_and(|m| m.file_attributes() & 2 != 0))?;
+                    }
                     if !dir
                         && icons.unwrap_or(false)
                         && let Some(kind) = document.file_types.identify_from_path(name)
@@ -711,6 +724,12 @@ impl LuaUserData for Editor {
                 Ok(entries)
             },
         );
+        methods.add_method("has_unsaved_changes", |_, editor, path: String| {
+            let Some((pane, index)) = editor.files.find_document(&path) else {
+                return Ok(false);
+            };
+            Ok(!editor.files.get_all(pane)[index].doc.is_saved())
+        });
         methods.add_method_mut("move_path", |_, editor, (from, to): (String, String)| {
             editor.move_path(&from, &to).map_err(LuaError::external)
         });
