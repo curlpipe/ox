@@ -2,9 +2,9 @@
 use crate::event::{Error, Event, EventMgmt, Result};
 use crate::map::CharMap;
 use crate::searching::{Match, Searcher};
-use crate::utils::{modeline, split_line_ending, width, Loc, Size};
+use crate::utils::{modeline, width, Loc, Size};
 use ropey::Rope;
-use std::{borrow::Cow, path::Path};
+use std::path::Path;
 
 pub mod cursor;
 pub mod disk;
@@ -154,57 +154,60 @@ impl Document {
 
     /// Find the next match. Prepare its line for editing only if a match is found.
     pub fn next_match(&mut self, regex: &str, inc: usize) -> Option<Match> {
-        let mut srch = Searcher::new(regex).with_capture_fallback();
-        let y = self.loc().y;
-        let start = self.char_ptr + inc;
-        // Check the remaining portion of the current line first.
-        let current = self.lines.get(y)?;
-        let byte = Searcher::char_to_raw(start, current);
-        if start <= current.chars().count() {
-            if let Some(mut mtch) = srch.lfind(&current[byte..]) {
-                mtch.loc.y = y;
-                mtch.loc.x += start;
-                return Some(mtch);
+        let re = regex::Regex::new(regex).ok()?;
+        let cursor = self.char_loc();
+        for y in cursor.y..self.len_lines() {
+            let line = self.read_line(y)?;
+            let start = if y == cursor.y {
+                let x = cursor.x.saturating_add(inc);
+                if x > line.chars().count() {
+                    continue;
+                }
+                Searcher::char_to_raw(x, &line)
+            } else {
+                0
+            };
+            // Keep the whole line so anchors and word boundaries retain context.
+            if let Some(found) = re.find_at(&line, start) {
+                let mut result = Searcher::character_match(found, &line);
+                result.loc.y = y;
+                self.load_to(y + 1);
+                return Some(result);
             }
         }
-
-        let first = y + 1;
-        for (index, line) in (first..).zip(self.lines.get(first..).unwrap_or_default()) {
-            if let Some(mut found) = srch.lfind(line) {
-                found.loc.y = index;
-                return Some(found);
-            }
-        }
-        // Search unprepared lines directly in the rope so a miss leaves the cache alone.
-        let first_uncached = first.max(self.lines.len());
-        let (index, mut found) = (first_uncached..)
-            .zip(self.file.get_lines_at(first_uncached)?)
-            .find_map(|(index, line)| {
-                let line = Cow::from(line);
-                srch.lfind(split_line_ending(&line).0)
-                    .map(|found| (index, found))
-            })?;
-        found.loc.y = index;
-        self.load_to(index + 1);
-        Some(found)
+        None
     }
 
-    /// Function to search the document to find the previous occurance of a regex
+    /// Find the last match starting strictly before the cursor, including overlaps.
     pub fn prev_match(&mut self, regex: &str) -> Option<Match> {
-        // Prepare
-        let mut srch = Searcher::new(regex).with_capture_fallback();
-        // Check current line for matches
-        let current = self.lines.get(self.loc().y)?;
-        let byte = Searcher::char_to_raw(self.char_ptr, current);
-        if let Some(mut mtch) = srch.rfind(&current[..byte]) {
-            mtch.loc.y = self.loc().y;
-            return Some(mtch);
-        }
-        // Check antecedent lines for matches
-        for (line_no, line) in self.lines.get(..self.loc().y)?.iter().enumerate().rev() {
-            if let Some(mut mtch) = srch.rfind(line) {
-                mtch.loc.y = line_no;
-                return Some(mtch);
+        let re = regex::Regex::new(regex).ok()?;
+        let cursor = self.char_loc();
+        for y in (0..self.len_lines().min(cursor.y + 1)).rev() {
+            let line = self.read_line(y)?;
+            let limit = if y == cursor.y {
+                Searcher::char_to_raw(cursor.x, &line)
+            } else {
+                line.len() + 1
+            };
+            let mut previous = re.find_iter(&line).take_while(|m| m.start() < limit).last();
+            // On this line Right can step into an overlapping occurrence.
+            // Retrace those starts without splitting a greedy match on earlier rows.
+            while y == cursor.y && let Some(hit) = previous {
+                let Some(ch) = line[hit.start()..].chars().next() else { break };
+                let start = hit.start() + ch.len_utf8();
+                if start >= limit || start >= hit.end() {
+                    break;
+                }
+                let Some(next) = re.find_at(&line, start) else { break };
+                if next.start() >= limit || next.end() <= hit.end() {
+                    break;
+                }
+                previous = Some(next);
+            }
+            if let Some(found) = previous {
+                let mut result = Searcher::character_match(found, &line);
+                result.loc.y = y;
+                return Some(result);
             }
         }
         None
@@ -233,17 +236,16 @@ impl Document {
         if self.info.read_only {
             return;
         }
-        let mut searcher = Searcher::new(target).with_capture_fallback();
+        let Ok(re) = regex::Regex::new(target) else { return };
         self.commit();
         for y in (0..self.len_lines()).rev() {
-            let Some(line) = self.read_line(y) else {
-                continue;
-            };
-            for found in searcher.rfinds(&line) {
-                // Working backwards keeps original match positions valid, including empty matches.
-                if self.replace(Loc::at(found.loc.x, y), &found.text, into).is_err() {
-                    return;
-                }
+            let Some(line) = self.read_line(y) else { continue };
+            let replaced = re.replace_all(&line, into);
+            if replaced != line {
+                let start = self.file.line_to_char(y);
+                let end = start + line.chars().count();
+                let text = replaced.into_owned();
+                self.edit_text(start..end, &text, start);
             }
         }
     }

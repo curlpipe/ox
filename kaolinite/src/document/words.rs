@@ -265,7 +265,9 @@ impl Document {
         let y = loc.y;
         let x = self.character_idx(loc);
         let re = format!("(\t| {{{}}}|^|\\W| )", self.tab_width);
-        let start = if let Some(mut mtch) = self.prev_match(&re) {
+        let start = if x == 0 {
+            0
+        } else if let Some(mut mtch) = self.prev_match(&re) {
             let len = mtch.text.chars().count();
             let same = mtch.loc.x + len == x;
             if !same {

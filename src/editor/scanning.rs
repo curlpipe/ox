@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Cursor};
 use std::path::{Path, PathBuf};
 
-use super::Editor;
+use super::{DocumentMouse, Editor};
 
 struct Hit {
     path: PathBuf,
@@ -157,6 +157,7 @@ impl Editor {
         let selection = self.try_doc().unwrap().cursor.selection_end;
         // Prompt for a search term
         let mut target = String::new();
+        let mut found = false;
         let mut done = false;
         while !done {
             let Size { w, h } = size()?;
@@ -199,14 +200,14 @@ impl Editor {
                     (KMod::NONE, KCode::Backspace) => {
                         if target.pop().is_some() {
                             self.try_doc_mut().unwrap().move_to(&cache);
-                            self.next_match(&target, 0);
+                            found = self.initial_match(&target).is_some();
                         }
                     }
                     // Add to the input string if the user presses a character
                     (KMod::NONE | KMod::SHIFT, KCode::Char(c)) => {
                         target.push(c);
                         self.try_doc_mut().unwrap().move_to(&cache);
-                        self.next_match(&target, 0);
+                        found = self.initial_match(&target).is_some();
                     }
                     _ => (),
                 }
@@ -230,6 +231,14 @@ impl Editor {
             self.feedback = crate::ui::Feedback::Error(
                 message.lines().last().unwrap_or("Invalid search pattern").to_owned(),
             );
+            return Ok(());
+        }
+
+        if !found {
+            let doc = self.try_doc_mut().unwrap();
+            doc.move_to(&cache);
+            doc.cursor.selection_end = selection;
+            self.feedback = Feedback::Info("No matches".into());
             return Ok(());
         }
 
@@ -272,9 +281,19 @@ impl Editor {
                         return Ok(());
                     }
                     // On left key, move to the previous match in the document
-                    (KMod::NONE, KCode::Left) => std::mem::drop(self.prev_match(&target)),
+                    (KMod::NONE, KCode::Left) => {
+                        if self.prev_match(&target).is_none() {
+                            self.try_doc_mut().unwrap().move_bottom();
+                            self.prev_match(&target);
+                        }
+                    }
                     // On right key, move to the next match in the document
-                    (KMod::NONE, KCode::Right) => std::mem::drop(self.next_match(&target, 1)),
+                    (KMod::NONE, KCode::Right) => {
+                        if self.next_match(&target, 1).is_none() {
+                            self.try_doc_mut().unwrap().move_top();
+                            self.next_match(&target, 0);
+                        }
+                    }
                     _ => (),
                 }
             }
@@ -282,6 +301,24 @@ impl Editor {
         }
         self.try_doc_mut().unwrap().cancel_selection();
         Ok(())
+    }
+
+    /// Prefer a match containing the caret before looking ahead or behind it.
+    fn initial_match(&mut self, target: &str) -> Option<String> {
+        if target.is_empty() {
+            return None;
+        }
+        let doc = self.try_doc_mut()?;
+        let cursor = doc.char_loc();
+        if cursor.x > 0 && let Some(line) = doc.read_line(cursor.y) {
+            let byte = Searcher::char_to_raw(cursor.x, &line);
+            let re = regex::Regex::new(target).ok()?;
+            if let Some(hit) = re.find_iter(&line).find(|m| m.start() < byte && byte < m.end()) {
+                let x = Searcher::raw_to_char(hit.start(), &line);
+                doc.move_to(&Loc::at(x, cursor.y));
+            }
+        }
+        self.next_match(target, 0).or_else(|| self.prev_match(target))
     }
 
     /// Move to the next match, starting `skip` characters after the cursor.
@@ -331,10 +368,20 @@ impl Editor {
 
     /// Use replace feature
     pub fn replace(&mut self, lua: &Lua) -> Result<()> {
-        // Block any non-documents from activating replace
-        if self.try_doc().is_none() {
-            return Ok(());
+        let Some(doc) = self.try_doc() else { return Ok(()) };
+        let position = DocumentMouse::capture(doc);
+        let (offset, column) = (doc.offset, doc.old_cursor);
+        let result = self.replace_menu(lua, &position);
+        if let Some(doc) = self.try_doc_mut() {
+            position.apply(doc);
+            doc.old_cursor = column;
+            doc.offset = offset;
+            doc.bring_cursor_in_viewport();
         }
+        result
+    }
+
+    fn replace_menu(&mut self, lua: &Lua, position: &DocumentMouse) -> Result<()> {
         // Gather data
         let editor_bg = Bg(config!(self.config, colors).editor_bg.to_color()?);
         // Request replace information
@@ -353,34 +400,12 @@ impl Editor {
         let into = self.prompt("With")?;
         let mut done = false;
         let Size { w, h } = size()?;
-        // Check for a match spanning the cursor before searching either side of it.
-        let doc = self.try_doc_mut().unwrap();
-        let cursor = doc.char_loc();
-        let mut spanning = None;
-        if cursor.x > 0 {
-            if let Some(line) = doc.read_line(cursor.y) {
-                spanning = Searcher::new(&target)
-                    .with_capture_fallback()
-                    .lfinds(&line)
-                    .into_iter()
-                    .find(|found| {
-                        found.loc.x < cursor.x
-                            && cursor.x < found.loc.x + found.text.chars().count()
-                    });
-            }
-        }
-        let mut mtch = if let Some(found) = spanning {
-            doc.move_to(&Loc::at(found.loc.x + found.text.chars().count(), cursor.y));
-            doc.select_to(&Loc::at(found.loc.x, cursor.y));
-            Some(found.text)
-        } else {
-            self.next_match(&target, 0)
-                .or_else(|| self.prev_match(&target))
-        };
+        let mut mtch = self.initial_match(&target);
         if mtch.is_none() {
+            self.feedback = Feedback::Info("No matches".into());
             return Ok(());
         }
-        self.update_highlighter();
+        let mut skip = 0;
         // Enter into the replace menu
         while !done {
             // Rerender
@@ -388,14 +413,12 @@ impl Editor {
             self.render(lua)?;
             // Write custom status line for the replace mode
             self.terminal.prepare_line(h);
-            display!(
-                self,
-                editor_bg,
-                Print(
-                    "[<-] Previous | [->] Next | [Enter] Replace | [Tab] Replace All | [Esc] Exit"
-                ),
-                Print(" ".repeat(w.saturating_sub(76)))
-            );
+            let hint = if mtch.is_some() {
+                "[<-] Previous | [->] Next | [Enter] Replace | [Tab] Replace All | [Esc] Exit"
+            } else {
+                "[Enter] Replace next | [<-] Previous | [->] Next | [Esc] Exit"
+            };
+            display!(self, editor_bg, Print(hint), Print(" ".repeat(w.saturating_sub(hint.len()))));
             // Move back to correct cursor location
             if let Some(Loc { x, y }) = self.cursor_position() {
                 self.terminal.goto(x, y);
@@ -409,29 +432,30 @@ impl Editor {
                 key_event(&wait_for_event_hog(self), &mut self.macro_man)
             {
                 match (modifiers, code) {
-                    // On escape key, exit
                     (KMod::NONE, KCode::Esc) => done = true,
-                    // On left key, move to the next match, keeping note of what that match is
                     (KMod::NONE, KCode::Left) => {
                         if let Some(previous) = self.prev_match(&target) {
                             mtch = Some(previous);
                         }
                     }
-                    // On right key, move to the previous match, keeping note of what that match is
                     (KMod::NONE, KCode::Right) => {
-                        if let Some(next) = self.next_match(&target, 1) {
+                        let advance = if mtch.is_some() { 1 } else { skip };
+                        if let Some(next) = self.next_match(&target, advance) {
                             mtch = Some(next);
                         }
                     }
-                    // On return key, perform replacement
                     (KMod::NONE, KCode::Enter) => {
-                        if let Some(text) = mtch.take() {
-                            self.do_replace(&into, &text)?;
+                        if let Some(text) = mtch.take().or_else(|| self.next_match(&target, skip)) {
+                            self.do_replace(&target, &into, &text, position)?;
+                            // A zero-width match consumed no original character.
+                            skip = usize::from(text.is_empty());
+                        } else {
+                            self.feedback = Feedback::Info("No more matches".into());
                         }
                     }
-                    // On tab key, replace all instances within the document
                     (KMod::NONE, KCode::Tab) => {
-                        self.do_replace_all(&target, &into);
+                        self.try_doc().unwrap().ensure_writable()?;
+                        self.do_replace_all(&target, &into, position);
                         mtch = None;
                     }
                     _ => (),
@@ -440,23 +464,26 @@ impl Editor {
             // Update syntax highlighter if necessary
             self.update_highlighter();
         }
-        self.try_doc_mut().unwrap().cancel_selection();
         Ok(())
     }
 
     /// Replace an instance in a document
-    fn do_replace(&mut self, into: &str, text: &str) -> Result<()> {
+    fn do_replace(&mut self, target: &str, into: &str, text: &str, position: &DocumentMouse) -> Result<()> {
         if let Some(doc) = self.try_doc_mut() {
             let loc = doc.char_loc();
             if loc != doc.selection_loc_bound().0 || doc.selection_text() != text {
                 return Ok(());
             }
-            // Commit events to event manager (for undo / redo)
+            let line = doc.read_line(loc.y).ok_or(kaolinite::event::Error::OutOfRange)?;
+            let byte = Searcher::char_to_raw(loc.x, &line);
+            let re = regex::Regex::new(target).map_err(std::io::Error::other)?;
+            let Some(caps) = re.captures_at(&line, byte) else { return Ok(()) };
+            let mut replacement = String::new();
+            caps.expand(into, &mut replacement);
+            position.clone().apply(doc);
             doc.commit();
-            // Do the replacement
-            doc.replace(loc, text, into)?;
-            doc.move_to(&loc);
-            doc.commit();
+            doc.replace(loc, text, &replacement)?;
+            Self::commit_replacement(doc, position);
             // Update syntax highlighter
             self.update_highlighter();
             if let Some(file) = self.files.get_mut(self.ptr.clone()) {
@@ -467,11 +494,20 @@ impl Editor {
     }
 
     /// Replace all instances in a document
-    fn do_replace_all(&mut self, target: &str, into: &str) {
+    fn do_replace_all(&mut self, target: &str, into: &str, position: &DocumentMouse) {
         if let Some(doc) = self.try_doc_mut() {
+            position.clone().apply(doc);
             doc.replace_all(target, into);
-            doc.commit();
+            Self::commit_replacement(doc, position);
             self.reload_highlight();
         }
+    }
+
+    // Keep the search position for navigation, but never store it in history.
+    fn commit_replacement(doc: &mut kaolinite::Document, position: &DocumentMouse) {
+        let resume = doc.char_loc();
+        position.clone().apply(doc);
+        doc.commit();
+        doc.move_to(&resume);
     }
 }

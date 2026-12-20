@@ -941,6 +941,23 @@ fn document_splitting_splicing() {
 }
 
 #[test]
+fn regex_search_preserves_context_and_skips_virtual_rows() {
+    let mut doc = Document::new(Size::is(80, 10));
+    doc.edit_text(0..1, "abc\naaa\n", 1);
+    assert_eq!(doc.next_match("^b", 0), None);
+    assert_eq!(doc.prev_match("a$"), None);
+    assert_eq!(doc.next_match(r"\bb", 0), None);
+    assert_eq!(doc.next_match(r"\Bb", 0).unwrap().loc, Loc::at(1, 0));
+    assert_eq!(doc.next_match("^$", 0), None);
+    doc.move_to(&Loc::at(0, 1));
+    assert_eq!(doc.prev_match("^").unwrap().loc, Loc::at(0, 0));
+    doc.move_to(&Loc::at(1, 1));
+    assert_eq!(doc.prev_match("aa").unwrap().loc, Loc::at(0, 1));
+    doc.replace_all("(a)(b)?", "${2}X");
+    assert_eq!(doc.file.to_string(), "bXc\nXXX\n");
+}
+
+#[test]
 fn document_searching() {
     let mut doc = Document::open(Size::is(100, 1), "tests/data/unicode.txt").unwrap();
     doc.load_to(1);
