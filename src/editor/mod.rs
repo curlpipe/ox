@@ -273,6 +273,9 @@ impl Editor {
             CEvent::Mouse(event) => event.kind != MouseEventKind::Moved,
             _ => true,
         };
+        if !matches!(event, CEvent::Mouse(_)) {
+            self.last_click = None;
+        }
         // Pass event down to special handlers
         match event {
             CEvent::Key(key) => self.handle_key_event(key.modifiers, key.code)?,

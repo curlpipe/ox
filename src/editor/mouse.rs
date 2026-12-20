@@ -91,12 +91,16 @@ impl Editor {
                         MouseLocation::Out
                     } else if clicked.y + 1 == area.h as usize && area.h > 1 {
                         MouseLocation::Out
-                    } else if clicked.x < dent && !matches!(event.kind, MouseEventKind::ScrollDown | MouseEventKind::ScrollUp) {
+                    } else if clicked.x < dent && !matches!(event.kind,
+                        MouseEventKind::ScrollDown | MouseEventKind::ScrollUp
+                        | MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight
+                        | MouseEventKind::Drag(MouseButton::Left)
+                    ) {
                         MouseLocation::Out
                     } else {
                         let offset = file.doc.offset;
                         MouseLocation::File(idx, Loc {
-                            x: clicked.x.saturating_sub(dent) + offset.x,
+                            x: if clicked.x < dent { 0 } else { clicked.x - dent + offset.x },
                             y: clicked.y.saturating_sub(tab) + offset.y,
                         })
                     }
@@ -112,13 +116,18 @@ impl Editor {
     /// Handles a mouse event (dragging / clicking)
     #[allow(clippy::too_many_lines)]
     fn apply_mouse_event(&mut self, lua: &Lua, event: MouseEvent) -> Result<()> {
+        if !event.modifiers.is_empty() || !matches!(event.kind,
+            MouseEventKind::Down(MouseButton::Left) | MouseEventKind::Up(MouseButton::Left)
+        ) {
+            self.last_click = None;
+        }
         match event.modifiers {
             KeyModifiers::NONE => match event.kind {
                 // Single click
                 MouseEventKind::Down(MouseButton::Left) => {
                     let location = self.find_mouse_location(lua, event);
                     // Determine if there has been a click within 500ms
-                    if let Some((time, last_event)) = self.last_click {
+                    if let Some((time, last_event)) = self.last_click.take() {
                         let now = Instant::now();
                         let short_period = now.duration_since(time) <= Duration::from_millis(500);
                         let same_location =
@@ -131,6 +140,7 @@ impl Editor {
                     }
                     match location {
                         MouseLocation::File(idx, mut loc) => {
+                            self.last_click = Some((Instant::now(), event));
                             self.ptr.clone_from(&idx);
                             self.update_cwd();
                             if let Some(doc) = self.try_doc_mut() {
@@ -177,37 +187,26 @@ impl Editor {
                 MouseEventKind::Up(MouseButton::Right) => {
                     self.alt_click_state = None;
                 }
-                // Double click detection
                 MouseEventKind::Up(MouseButton::Left) => {
                     self.alt_click_state = None;
-                    let now = Instant::now();
-                    // Register this click as having happened
-                    self.last_click = Some((now, event));
                 }
                 // Mouse drag
                 MouseEventKind::Drag(MouseButton::Left) => {
                     match self.find_mouse_location(lua, event) {
                         MouseLocation::File(idx, mut loc) => {
-                            if self.ptr == idx && self.try_doc().is_some() {
-                                let doc = self.try_doc().unwrap();
-                                loc.x = doc.character_idx(&loc);
-                                if let Some((dbl_start, dbl_end)) = self.alt_click_state {
-                                    let doc = self.try_doc().unwrap();
-                                    if loc.x > doc.cursor.selection_char {
-                                        // Find boundary of next word
-                                        let next = doc.next_word_close(loc);
-                                        let doc = self.try_doc_mut().unwrap();
-                                        doc.move_to(&dbl_start);
-                                        doc.select_to(&Loc { x: next, y: loc.y });
-                                    } else {
-                                        // Find boundary of previous word
-                                        let next = doc.prev_word_close(loc);
-                                        let doc = self.try_doc_mut().unwrap();
+                            let word = self.alt_click_state;
+                            if self.ptr == idx && let Some(doc) = self.try_doc_mut() {
+                                if let Some((dbl_start, dbl_end)) = word {
+                                    let (start, end) = doc.word_at(&loc);
+                                    if start < dbl_start {
                                         doc.move_to(&dbl_end);
-                                        doc.select_to(&Loc { x: next, y: loc.y });
+                                        doc.select_to(&start);
+                                    } else {
+                                        doc.move_to(&dbl_start);
+                                        doc.select_to(&end.max(dbl_end));
                                     }
                                 } else {
-                                    let doc = self.try_doc_mut().unwrap();
+                                    loc.x = doc.character_idx(&loc);
                                     doc.select_to(&loc);
                                 }
                             }
@@ -263,18 +262,32 @@ impl Editor {
                         }
                     }
                 }
-                MouseEventKind::ScrollLeft => {
-                    if let Some(doc) = self.try_doc_mut() {
-                        doc.move_left();
-                    }
-                }
-                MouseEventKind::ScrollRight => {
-                    if let Some(doc) = self.try_doc_mut() {
-                        doc.move_right();
+                MouseEventKind::ScrollLeft | MouseEventKind::ScrollRight => {
+                    let amount = config!(self.config, terminal).scroll_amount;
+                    if let MouseLocation::File(idx, _) = self.find_mouse_location(lua, event)
+                        && let Some(file) = self.files.get_mut(&idx)
+                    {
+                        let doc = &mut file.doc;
+                        if event.kind == MouseEventKind::ScrollLeft {
+                            doc.offset.x = doc.offset.x.saturating_sub(amount);
+                        } else {
+                            let longest = doc.lines.iter().skip(doc.offset.y).take(doc.size.h)
+                                .map(|line| width(line, doc.tab_width)).max().unwrap_or(0);
+                            doc.offset.x = (doc.offset.x + amount).min(longest.saturating_sub(doc.size.w));
+                        }
                     }
                 }
                 _ => (),
             },
+            KeyModifiers::SHIFT if event.kind == MouseEventKind::Down(MouseButton::Left) => {
+                if let MouseLocation::File(idx, mut loc) = self.find_mouse_location(lua, event)
+                    && idx == self.ptr && let Some(doc) = self.try_doc_mut()
+                {
+                    loc.x = doc.character_idx(&loc);
+                    doc.select_to(&loc);
+                    doc.old_cursor = doc.loc().x;
+                }
+            }
             // Multi cursor behaviour
             KeyModifiers::CONTROL => {
                 if let MouseEventKind::Down(MouseButton::Left) = event.kind {
@@ -304,6 +317,9 @@ impl Editor {
             self.ptr.clone_from(&idx);
             self.update_cwd();
             if let Some(doc) = self.try_doc_mut() {
+                if doc.lines.get(loc.y).is_none_or(|line| loc.x >= width(line, doc.tab_width)) {
+                    return;
+                }
                 doc.select_word_at(&loc);
                 let selection = doc.selection_anchor();
                 let cursor = doc.char_loc();

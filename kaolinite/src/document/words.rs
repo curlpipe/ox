@@ -260,35 +260,25 @@ impl Document {
         self.delete_exact(y, delete_upto..x)
     }
 
+    /// Character bounds of the word under a display location.
+    pub fn word_at(&self, loc: &Loc) -> (Loc, Loc) {
+        let line = self.lines.get(loc.y).map_or("", String::as_str);
+        let x = self.character_idx(loc).min(line.chars().count());
+        let byte = Searcher::char_to_raw(x, line);
+        if let Some(word) = WORDS.find_iter(line).find(|m| {
+            m.start() <= byte && (byte < m.end() || byte == line.len() && byte == m.end())
+        }) {
+            let start = Searcher::raw_to_char(word.start(), line);
+            return (Loc::at(start, loc.y), Loc::at(start + word.as_str().chars().count(), loc.y));
+        }
+        (Loc::at(x, loc.y), Loc::at(x, loc.y))
+    }
+
     /// Select a word at a location
     pub fn select_word_at(&mut self, loc: &Loc) {
-        let y = loc.y;
-        let x = self.character_idx(loc);
-        let re = format!("(\t| {{{}}}|^|\\W| )", self.tab_width);
-        let start = if x == 0 {
-            0
-        } else if let Some(mut mtch) = self.prev_match(&re) {
-            let len = mtch.text.chars().count();
-            let same = mtch.loc.x + len == x;
-            if !same {
-                mtch.loc.x += len;
-            }
-            self.move_to(&mtch.loc);
-            if same && self.loc().x != 0 {
-                self.move_prev_word();
-            }
-            mtch.loc.x
-        } else {
-            0
-        };
-        let re = format!("(\t| {{{}}}|\\W|$|^ +| )", self.tab_width);
-        let end = if let Some(mtch) = self.next_match(&re, 0) {
-            mtch.loc.x
-        } else {
-            self.line(y).unwrap_or_default().chars().count()
-        };
-        self.move_to(&Loc { x: start, y });
-        self.select_to(&Loc { x: end, y });
+        let (start, end) = self.word_at(loc);
+        self.move_to(&start);
+        self.select_to(&end);
         self.old_cursor = self.loc().x;
     }
 }

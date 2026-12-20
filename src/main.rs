@@ -14,7 +14,7 @@ mod ui;
 
 use cli::CommandLineInterface;
 use config::{
-    get_listeners, key_to_string, run_key, run_key_before, Config, PLUGIN_BOOTSTRAP,
+    get_listeners, key_to_string, run_key, Config, PLUGIN_BOOTSTRAP,
     PLUGIN_MANAGER, PLUGIN_NETWORKING, PLUGIN_RUN,
 };
 use crossterm::event::{Event as CEvent, KeyEvent, KeyEventKind};
@@ -161,7 +161,7 @@ fn run(cli: &CommandLineInterface, user_config: Option<String>, stdin: Option<St
     }
 
     // Run any plugin cleanup operations
-    let result = lua.load(run_key("exit")).exec();
+    let result = run_key(&lua, "exit", false).map(|_| ());
     handle_lua_error("exit", result, &mut ged!(mut &editor).feedback);
 
     ged!(mut &editor).terminal.end()?;
@@ -178,8 +178,7 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Handle plug-in before key press mappings
     if let CEvent::Key(key) = event {
         let key_str = key_to_string(key.modifiers, key.code);
-        let code = run_key_before(&key_str);
-        let result = lua.load(&code).exec();
+        let result = run_key(lua, &key_str, true).map(|_| ());
         handle_lua_error(&key_str, result, &mut ged!(mut &editor).feedback);
     }
 
@@ -226,9 +225,16 @@ fn handle_event(editor: &AnyUserData, event: &CEvent, lua: &Lua) -> Result<()> {
     // Handle plug-in after key press mappings (if no errors occured)
     if let CEvent::Key(key) = event {
         let key_str = key_to_string(key.modifiers, key.code);
-        let code = run_key(&key_str);
-        let result = lua.load(&code).exec();
-        handle_lua_error(&key_str, result, &mut ged!(mut &editor).feedback);
+        match run_key(lua, &key_str, false) {
+            Ok(false) if matches!(key.code, crossterm::event::KeyCode::F(_))
+                || key_str.starts_with("ctrl_") || key_str.starts_with("alt_")
+                || key_str.starts_with("meta_") || key_str.starts_with("super_") => {
+                let name = key_str.replace(' ', "space");
+                ged!(mut &editor).feedback = Feedback::Warning(format!("The key {name} is not bound"));
+            }
+            Err(err) => handle_lua_error(&key_str, Err(err), &mut ged!(mut &editor).feedback),
+            _ => (),
+        }
     }
 
     Ok(())
@@ -268,19 +274,7 @@ fn handle_lua_error(key_str: &str, error: RResult<(), mlua::Error>, feedback: &m
             } else {
                 (*description).to_string()
             };
-            if msg.ends_with("key not bound") {
-                // Key was not bound, issue a warning would be helpful
-                let key_str = key_str.replace(' ', "space");
-                if key_str.contains('_') && key_str != "_" && !key_str.starts_with("shift") {
-                    *feedback = Feedback::Warning(format!("The key {key_str} is not bound"));
-                }
-            } else if msg.ends_with("command not found") {
-                // Command was not found, issue an error
-                *feedback = Feedback::Error(format!("The command '{key_str}' is not defined"));
-            } else {
-                // Some other runtime error
-                *feedback = Feedback::Error(msg.to_string());
-            }
+            *feedback = Feedback::Error(msg.to_string());
         }
         // Handle a syntax error
         Err(SyntaxError { message, .. }) => {
@@ -419,7 +413,10 @@ fn run_editor_command(editor: &AnyUserData, cmd: &str, lua: &Lua) {
         let result = (|| {
             let commands = lua.globals().get::<mlua::Table>("commands")?;
             let command = commands.get::<Option<mlua::Function>>(subcmd.as_str())?;
-            let command = command.ok_or_else(|| RuntimeError("command not found".into()))?;
+            let Some(command) = command else {
+                ged!(mut &editor).feedback = Feedback::Error(format!("The command '{subcmd}' is not defined"));
+                return Ok(());
+            };
             command.call(lua.create_sequence_from(arguments.iter().map(String::as_str))?)
         })();
         handle_lua_error(subcmd, result, &mut ged!(mut &editor).feedback);
